@@ -35,6 +35,7 @@ class PageMeta:
     download_allowed: bool = False
     mime: str | None = None
     size: int | None = None
+    protected: bool = False        # в настройках плеера объявлен DRM: поток не скачиваем
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -101,6 +102,19 @@ def _iso_duration(s: str | None) -> float | None:
     return h * 3600 + mi * 60 + sec
 
 
+def _declares_drm(obj: Any) -> bool:
+    """Есть ли в настройках плеера включённый DRM (ключи drm/widevine/playready/fairplay с непустым значением)."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if any(w in str(k).lower() for w in ("drm", "widevine", "playready", "fairplay")) and v not in (None, False, "", {}, []):
+                return True
+            if _declares_drm(v):
+                return True
+    elif isinstance(obj, list):
+        return any(_declares_drm(x) for x in obj)
+    return False
+
+
 def parse_page(text: str) -> PageMeta:
     po = _player_options(text)
     ld = _script_json(text, r'type=["\']application/ld\+json["\']')
@@ -130,6 +144,7 @@ def parse_page(text: str) -> PageMeta:
         poster = (item.get("poster") or {}).get("src") or {}
         meta.poster_url = item.get("posterInPreview") or (poster.get("src") if isinstance(poster, dict) else None)
         meta.extra = {k: info.get(k) for k in ("folderId", "projectId", "workspaceId", "type") if info.get(k)}
+    meta.protected = _declares_drm(po) if po else False
     if meta.duration_s is None and ld:
         meta.duration_s = _iso_duration(ld.get("duration"))
     if ext is not None:

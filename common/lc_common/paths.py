@@ -14,12 +14,13 @@ class PathEscape(ValueError):
     """Путь выходит за пределы настроенного каталога хранения."""
 
 
-_ALLOWED_EXT = ("mp4", "webm", "mkv", "mov")
+_ALLOWED_EXT = ("mp4", "webm", "mkv", "mov", "ts")
 _MIME_EXT = {
     "video/mp4": "mp4",
     "video/webm": "webm",
     "video/x-matroska": "mkv",
     "video/quicktime": "mov",
+    "video/mp2t": "ts",
 }
 
 

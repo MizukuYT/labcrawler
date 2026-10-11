@@ -56,7 +56,24 @@
 | Истечение аренды во время обработки | `tests/fault/test_faults.py::test_frozen_agent_loses_lease_and_cannot_corrupt_data`, `tests/integration/test_ingest.py::test_stale_agent_is_rejected_and_data_untouched` |
 | Изменение IP-адреса сервера; дублирование сообщений | `tests/fault/test_faults.py::test_server_ip_change_keeps_identity`, `tests/fault/test_faults.py::test_duplicate_messages_do_not_create_duplicates` |
 
-Управляемый mock-сервис (200/404/403/429/500, задержки, обрывы, файлы разных размеров, Range): `tests/integration/test_mock.py`.
+Управляемый mock-сервис (200/404/403/429/500, задержки, обрывы, файлы разных размеров, Range, HLS в формате реального
+сервиса и режимы шифрование/прямой эфир/403): `tests/integration/test_mock.py`.
+
+### Политика загрузки `open_streams` (HLS, раздел 7 и критерий 16)
+
+| Что проверяется | Тесты |
+|---|---|
+| Разбор плейлистов реального формата (мастер, видео/звук отдельно, EXT-X-MAP, BYTERANGE) | `tests/unit/test_hls.py::test_master_variants_and_audio`, `tests/unit/test_hls.py::test_media_byteranges_and_init`, `tests/unit/test_hls.py::test_byterange_without_offset_continues_previous_range` |
+| План потока читает только текстовые плейлисты | `tests/integration/test_hls_download.py::test_open_stream_is_planned_without_touching_segments`, `tests/unit/test_hls.py::test_only_text_playlists_are_fetched` |
+| Полная загрузка: дорожки, SHA-256, metadata.json | `tests/integration/test_hls_download.py::test_full_hls_download_tracks_checksums_and_metadata` |
+| Перепаковка `ffmpeg -c copy` и запасной вариант | `tests/integration/test_hls_download.py::test_mux_invoked_with_copy_and_no_shell`, `tests/integration/test_hls_download.py::test_ffmpeg_failure_falls_back_to_separate_tracks` |
+| Докачка с контрольной точки; повреждённый префикс | `tests/integration/test_hls_download.py::test_resume_after_cancel_continues_from_checkpoint`, `tests/integration/test_hls_download.py::test_corrupted_prefix_is_not_resumed` |
+| 401/403: один запрос, без повторов и обходов | `tests/integration/test_hls_download.py::test_forbidden_master_is_forbidden_with_single_request`, `tests/integration/test_hls_download.py::test_forbidden_segments_stop_without_retries`, `tests/unit/test_hls.py::test_master_status_codes_never_bypass` |
+| Шифрование, DRM, прямой эфир — отказ без скачивания | `tests/integration/test_hls_download.py::test_unsuitable_streams_are_skipped_without_downloading`, `tests/unit/test_hls.py::test_protected_and_live_are_skipped_not_downloaded` |
+| Подмена заголовков не выполняется | `tests/integration/test_hls_download.py::test_no_spoofed_headers_are_sent` |
+| Чужие хосты блокируются | `tests/integration/test_hls_download.py::test_download_host_outside_whitelist_is_blocked` |
+| Политика `explicit_only` по-прежнему пропускает | `tests/integration/test_hls_download.py::test_explicit_only_policy_still_skips` |
+| Сквозной сценарий через агентов | `tests/integration/test_agent_runner.py::test_open_streams_policy_downloads_hls_through_agents` |
 
 ## 2. Раздел 21: критерии приёмки
 
@@ -77,7 +94,7 @@
 | 13 | 429 снижает частоту запросов | `tests/unit/test_ratelimit.py::test_storm_of_429_cuts_rate`, `tests/integration/test_agent_runner.py::test_429_storm_lowers_request_rate`, `tests/load/test_load.py::test_external_service_rate_limit` |
 | 14 | SSH: роли и журналирование | `tests/integration/test_ssh_gateway.py::test_only_administrators_can_connect`, `tests/integration/test_ssh_gateway.py::test_dangerous_command_blocked_and_never_reaches_server`, `tests/integration/test_ssh_gateway.py::test_session_runs_commands_and_is_audited` |
 | 15 | Секреты не в коде, API и журналах | `tests/integration/test_ssh_gateway.py::test_no_secrets_in_frames_audit_events_or_api`, `tests/unit/test_logging.py::test_secrets_never_reach_log_output`, `tests/unit/test_secrets.py::test_secret_never_printed`, `tests/integration/test_workers_api.py::test_register_is_one_time_and_does_not_leak` |
-| 16 | Нет обхода авторизации и ограничений | `tests/unit/test_checker.py::test_real_format_without_download_permission_is_skipped`, `tests/unit/test_checker.py::test_403_is_forbidden_with_single_request` |
+| 16 | Нет обхода авторизации и ограничений | `tests/unit/test_checker.py::test_real_format_without_download_permission_is_skipped`, `tests/unit/test_checker.py::test_403_is_forbidden_with_single_request`, `tests/integration/test_hls_download.py::test_forbidden_segments_stop_without_retries`, `tests/integration/test_hls_download.py::test_no_spoofed_headers_are_sent` |
 | 17 | Обязательные модульные и интеграционные тесты проходят | полный прогон `pytest` (см. итог в [limitations.md](limitations.md) и в отчёте) |
 
 ## 3. Review Focus плана (непокрытые спецификацией входы)

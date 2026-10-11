@@ -15,7 +15,8 @@ CMD ["python", "-m", "lc_coordinator.serve"]
 
 FROM app AS agent
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends openssh-server procps \
+# ffmpeg нужен только для перепаковки дорожек HLS (видео+звук) в один MP4 без перекодирования (-c copy)
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-server procps ffmpeg \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 10002 --create-home --shell /bin/bash downloader \
  && mkdir -p /data/videos /run/sshd /home/downloader/state \

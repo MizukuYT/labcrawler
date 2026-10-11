@@ -36,6 +36,8 @@ def compute_desired(s: Session, job: m.Job, w: m.Worker) -> dict:
         "retry_max_delay_seconds": jc.get("retry_max_delay_seconds", 60.0),
         "url_template": jc.get("url_template", "http://kinescope.io/{id}"),
         "allowed_hosts": jc.get("allowed_hosts") or [],
+        "download_policy": jc.get("download_policy") or "explicit_only",
+        "hls_max_height": jc.get("hls_max_height"),
         "lease_seconds": job.lease_seconds,
         "job_state": job.state,
         "storage_path": w.storage_path,

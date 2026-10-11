@@ -49,6 +49,10 @@ class JobCfg(_Strict):
     range: IdRange = IdRange(0, None)
     url_template: str = "http://kinescope.io/{id}"
     allowed_hosts: list[str] | None = None
+    # explicit_only — только явное разрешение сервиса (прямая ссылка + флаг); open_streams — ещё и потоки HLS, которые
+    # сервис открыто отдаёт анонимному клиенту (VOD без шифрования/DRM). По умолчанию для kinescope.io — open_streams.
+    download_policy: Literal["explicit_only", "open_streams"] | None = None
+    hls_max_height: int | None = Field(None, ge=1)    # потолок качества видео (по высоте); по умолчанию — лучшее
     request_timeout_seconds: float = Field(20, gt=0, le=600)
     max_retries: int = Field(4, ge=0, le=100)
     retry_base_delay_seconds: float = Field(1.0, gt=0)
@@ -94,9 +98,13 @@ class JobCfg(_Strict):
 
     @model_validator(mode="after")
     def _derive(self):
+        host = urlparse(self.url_template.replace("{id}", "0")).hostname or ""
+        is_kinescope = host == "kinescope.io" or host.endswith(".kinescope.io")
         if self.allowed_hosts is None:
-            host = urlparse(self.url_template.replace("{id}", "0")).hostname
-            self.allowed_hosts = [host] if host else []
+            # сегменты потока лежат на домене CDN сервиса; любые другие хосты (редиректы, ссылки) блокируются
+            self.allowed_hosts = [host, "kinescopecdn.net"] if is_kinescope else ([host] if host else [])
+        if self.download_policy is None:
+            self.download_policy = "open_streams" if is_kinescope else "explicit_only"
         if self.retry_max_delay_seconds < self.retry_base_delay_seconds:
             raise ValueError("retry_max_delay_seconds < retry_base_delay_seconds")
         return self

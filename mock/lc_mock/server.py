@@ -20,6 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
+from lc_mock import hlsgen
 from lc_mock.files import read_range
 from lc_mock.scenarios import Rule, State, default_behavior, id_from_shortcode, shortcode
 
@@ -33,6 +34,7 @@ def _json_in_script(obj: Any) -> str:
 
 def page_html(i: int, base: str, title: str, allowed: bool, mime: str, size: int) -> str:
     vid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"mock-video-{i}"))
+    state.vids[vid] = i
     code = shortcode(i)
     t = html.escape(title, quote=True)
     options = {
@@ -151,6 +153,10 @@ class RuleIn(BaseModel):
 
 
 class ConfigIn(BaseModel):
+    hls_mode: str | None = None
+    hls_segments: int | None = None
+    hls_segment_bytes: int | None = None
+    hls_init_bytes: int | None = None
     range_enabled: bool | None = None
     file_size: int | None = None
     file_sizes: dict[int, int] | None = None
@@ -170,9 +176,11 @@ class RateIn(BaseModel):
 @app.post("/_admin/rules")
 def add_rules(rules: list[RuleIn] | RuleIn):
     for r in (rules if isinstance(rules, list) else [rules]):
-        if r.action not in ("200", "found", "404", "403", "429", "500", "delay", "drop", "slow_body"):
+        if r.action not in ("200", "found", "404", "403", "429", "500", "delay", "drop", "slow_body", "hls"):
             return JSONResponse({"error": f"неизвестное действие {r.action}"}, status_code=422)
-        act = "found" if r.action == "200" else r.action
+        act = "found" if r.action in ("200", "hls") else r.action
+        if r.action == "hls":   # найден, прямой ссылки на файл нет; поток HLS в режиме params.mode
+            r.params = {"allowed": False, **r.params, "hls_mode": r.params.get("mode", "open")}
         state.rules.append(Rule(r.match, act, r.params))
     return {"rules": len(state.rules)}
 
@@ -220,12 +228,16 @@ _RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
 @app.api_route("/files/{fid}.mp4", methods=["GET", "HEAD"])
 async def get_file(fid: int, request: Request):
-    early = await _pre(request, "file")
+    return await serve_blob(request, fid, state.size_of(fid), "file", "video/mp4")
+
+
+async def serve_blob(request: Request, fid: int, size: int, kind: str, mime: str) -> Response:
+    """Отдача детерминированных байтов с поддержкой Range/HEAD, обрывов и ограничения скорости."""
+    early = await _pre(request, kind)
     if early:
         return early
-    size = state.size_of(fid)
     etag = f'"{fid}-{size}{state.cfg.etag_salt}"'
-    headers = {"ETag": etag, "Content-Type": "video/mp4"}
+    headers = {"ETag": etag, "Content-Type": mime}
     if state.cfg.range_enabled:
         headers["Accept-Ranges"] = "bytes"
     start, end, status = 0, size - 1, 200
@@ -235,7 +247,7 @@ async def get_file(fid: int, request: Request):
         if if_range is None or if_range == etag:
             m = _RANGE.match(rng.strip())
             if not m or (m.group(1) == "" and m.group(2) == ""):
-                _done(416, "file")
+                _done(416, kind)
                 return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
             a, b = m.group(1), m.group(2)
             if a == "":
@@ -244,14 +256,14 @@ async def get_file(fid: int, request: Request):
                 start = int(a)
                 end = min(int(b), size - 1) if b else size - 1
             if start >= size or start > end:
-                _done(416, "file")
+                _done(416, kind)
                 return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
             status = 206
             headers["Content-Range"] = f"bytes {start}-{end}/{size}"
     length = end - start + 1
     headers["Content-Length"] = str(length)
     if request.method == "HEAD":
-        _done(status, "file")
+        _done(status, kind)
         return Response(status_code=status, headers=headers)
 
     limit = None
@@ -274,8 +286,82 @@ async def get_file(fid: int, request: Request):
         finally:
             state.inflight = max(0, state.inflight - 1)
 
-    state.record(status, "file")
+    state.record(status, kind)
     return StreamingResponse(body(), status_code=status, headers=headers)
+
+
+# ----------------------------------------------------------------------- HLS (как у реального сервиса)
+
+def _hls_mode(i: int) -> str:
+    rule = state.rule_for(i)
+    if rule and rule.params.get("hls_mode"):
+        return rule.params["hls_mode"]
+    return state.cfg.hls_mode
+
+
+def _split_track(name: str) -> tuple[str, int]:
+    track, _, q = name.partition("_")
+    return track, int(q or 0)
+
+
+@app.get("/{vid}/master.m3u8")
+async def hls_master(vid: str, request: Request):
+    i = state.vids.get(vid)
+    early = await _pre(request, "hls")
+    if early:
+        return early
+    if i is None:
+        _done(404, "hls")
+        return PlainTextResponse("404 page not found", status_code=404)
+    mode = _hls_mode(i)
+    if mode == "forbidden":
+        _done(403, "hls")
+        return PlainTextResponse("forbidden", status_code=403)
+    if mode == "missing":
+        _done(404, "hls")
+        return PlainTextResponse("404 page not found", status_code=404)
+    _done(200, "hls")
+    return PlainTextResponse(hlsgen.master(_base(request), vid), media_type="application/vnd.apple.mpegurl")
+
+
+@app.get("/{vid}/media.m3u8")
+async def hls_media(vid: str, request: Request, quality: int = 720, type: str = "video", lang: str = "und"):
+    i = state.vids.get(vid)
+    early = await _pre(request, "hls")
+    if early:
+        return early
+    if i is None:
+        _done(404, "hls")
+        return PlainTextResponse("404 page not found", status_code=404)
+    mode = _hls_mode(i)
+    c = state.cfg
+    _done(200, "hls")
+    text = hlsgen.media(_base(request), i, type, quality, mode, c.hls_segments, c.hls_segment_bytes, c.hls_init_bytes)
+    return PlainTextResponse(text, media_type="application/vnd.apple.mpegurl")
+
+
+@app.api_route("/assets/{i}/{name}.mp4", methods=["GET", "HEAD"])
+async def hls_asset(i: int, name: str, request: Request):
+    if _hls_mode(i) == "asset_forbidden":
+        state.record(403, "asset")
+        return PlainTextResponse("forbidden", status_code=403)
+    track, q = _split_track(name)
+    c = state.cfg
+    size = hlsgen.asset_size(c.hls_segments, c.hls_segment_bytes, c.hls_init_bytes)
+    return await serve_blob(request, hlsgen.track_fid(i, track, q), size, "asset", "video/mp4")
+
+
+@app.api_route("/seg/{i}/{name}/{part}", methods=["GET", "HEAD"])
+async def hls_segment(i: int, name: str, part: str, request: Request):
+    if _hls_mode(i) == "asset_forbidden":
+        state.record(403, "asset")
+        return PlainTextResponse("forbidden", status_code=403)
+    track, q = _split_track(name)
+    c = state.cfg
+    sizes = hlsgen.seg_sizes(c.hls_segments, c.hls_segment_bytes, c.hls_init_bytes)
+    idx = 0 if part == "init.mp4" else int(part.split(".")[0]) + 1
+    fid = hlsgen.track_fid(i, track, q) * 1000 + idx
+    return await serve_blob(request, fid, sizes[idx], "asset", "video/mp4")
 
 
 # ----------------------------------------------------------------------- публичные страницы (в конце!)

@@ -151,7 +151,7 @@ def cmd_bootstrap_demo(a) -> int:
             for i, t in enumerate(threads))
         rng = f"{{from: 0, to: {a.ids}}}"
         yaml = (f"job:\n  range: {rng}\n  chunk_size: {a.chunk}\n  lease_seconds: 30\n  global_rate_limit_rps: 200\n"
-                f"  url_template: \"{a.mock_url}/{{id}}\"\n  allowed_hosts: [{a.mock_host}]\n  request_timeout_seconds: 20\n"
+                f"  url_template: \"{a.mock_url}/{{id}}\"\n  allowed_hosts: [{a.mock_host}]\n  download_policy: open_streams\n  request_timeout_seconds: 20\n"
                 f"servers:\n{servers}")
         job, tokens = jobsvc.create_job(s, JobConfig.load_yaml(yaml), user=None, name="demo")
         for name, tok in tokens.items():

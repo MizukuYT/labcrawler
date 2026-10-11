@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import random
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from urllib.parse import urljoin, urlparse
 
@@ -20,6 +20,7 @@ from lc_common.retry import classify_status, parse_retry_after, retry_delay
 from lc_common.schemas import ItemResult
 
 MAX_BODY = 2 * 1024 * 1024
+MAX_PLAYLIST = 32 * 1024 * 1024
 REDIRECT_CODES = {301, 302, 303, 307, 308}
 
 
@@ -33,6 +34,8 @@ class CheckCfg:
     retry_base: float = 1.0
     retry_max: float = 60.0
     max_redirects: int = 5
+    download_policy: str = "explicit_only"   # explicit_only | open_streams
+    hls_max_height: int | None = None
     user_agent: str = "labcrawler/1.0 (educational distributed crawler)"
 
     @classmethod
@@ -41,6 +44,7 @@ class CheckCfg:
             url_template=d.get("url_template", cls.url_template), allowed_hosts=d.get("allowed_hosts") or ["kinescope.io"],
             timeout=float(d.get("request_timeout_seconds", 20)), max_retries=int(d.get("max_retries", 4)),
             retry_base=float(d.get("retry_base_delay_seconds", 1.0)), retry_max=float(d.get("retry_max_delay_seconds", 60.0)),
+            download_policy=d.get("download_policy") or "explicit_only", hls_max_height=d.get("hls_max_height"),
         )
 
 
@@ -53,6 +57,11 @@ class DownloadPlan:
     etag: str | None
     accept_ranges: bool
     title: str
+    kind: str = "file"                      # file | hls
+    tracks: list | None = None              # для hls: дорожки и их запросы
+    fingerprint: str | None = None
+    duration: float | None = None
+    height: int | None = None
 
 
 @dataclass
@@ -78,7 +87,7 @@ def host_allowed(url: str, allowed: list[str]) -> bool:
 
 
 async def _request(client: httpx.AsyncClient, method: str, url: str, cfg: CheckCfg, limiter, limiters: Limiters,
-                   extra_headers: dict | None = None) -> tuple[httpx.Response, str, bytes]:
+                   extra_headers: dict | None = None, max_body: int = MAX_BODY) -> tuple[httpx.Response, str, bytes]:
     """Один запрос с ограничением частоты и соединений; тело ограничено MAX_BODY."""
     await limiter.acquire()
     async with limiters.conns:
@@ -88,19 +97,20 @@ async def _request(client: httpx.AsyncClient, method: str, url: str, cfg: CheckC
             if method != "HEAD":
                 async for chunk in r.aiter_bytes():
                     body += chunk
-                    if len(body) > MAX_BODY:
+                    if len(body) > max_body:
                         raise ParseError("слишком большой ответ")
             limiter.record(r.status_code)
             return r, url, bytes(body)
 
 
-async def _follow(client, method, url, cfg: CheckCfg, limiter, limiters, hosts: list[str]):
+async def _follow(client, method, url, cfg: CheckCfg, limiter, limiters, hosts: list[str],
+                  extra_headers: dict | None = None, max_body: int = MAX_BODY):
     """Запрос с ручной обработкой редиректов: каждый хост проверяется по белому списку."""
     cur = url
     for _ in range(cfg.max_redirects + 1):
         if not host_allowed(cur, hosts):
             raise Blocked("redirect_blocked")
-        r, _, body = await _request(client, method, cur, cfg, limiter, limiters)
+        r, _, body = await _request(client, method, cur, cfg, limiter, limiters, extra_headers, max_body)
         if r.status_code in REDIRECT_CODES and r.headers.get("location"):
             cur = urljoin(cur, r.headers["location"])
             continue
@@ -183,6 +193,8 @@ async def _decide(client, i, url, final_url, body, r, cfg: CheckCfg, limiters, a
         return out
     meta.page_url = meta.page_url or final_url
     if not meta.download_allowed or not meta.direct_url:
+        if cfg.download_policy == "open_streams" and meta.hls_url:
+            return await _decide_hls(client, i, url, final_url, r, meta, cfg, limiters, attempt, out, rng, sleep)
         out.result = _result(i, "skipped", "download_not_allowed", r.status_code, attempt, url, meta, final_url)
         return out
     dl_hosts = cfg.download_hosts or cfg.allowed_hosts
@@ -223,4 +235,72 @@ async def _decide(client, i, url, final_url, body, r, cfg: CheckCfg, limiters, a
     out.plan = DownloadPlan(
         item_id=i, url=meta.direct_url, mime=mime, size=size, etag=hr.headers.get("etag"),
         accept_ranges=hr.headers.get("accept-ranges", "").lower() == "bytes", title=meta.title)
+    return out
+
+
+HLS_REASONS = {
+    "stream_forbidden": ("forbidden", "stream_forbidden"),     # 401/403/407/451 на плейлисте: без повторов и обходов
+    "stream_missing": ("skipped", "stream_missing"),
+    "protected_stream": ("skipped", "protected_stream"),       # шифрование/DRM: не расшифровываем
+    "live_stream": ("skipped", "live_stream"),
+    "hls_parse_error": ("failed", "hls_parse_error"),
+    "hls_http_error": ("failed", "hls_http_error"),
+}
+
+
+async def _decide_hls(client, i, url, final_url, r, meta: PageMeta, cfg: CheckCfg, limiters, attempt, out: CheckOutcome,
+                      rng, sleep):
+    """Политика open_streams: разрешено то, что сервис открыто отдаёт анонимному клиенту (200, VOD, без шифрования/DRM).
+
+    Любой отказ (401/403/…), шифрование, DRM, прямой эфир — материал пропускается или помечается недоступным. Заголовки
+    (Referer/Origin/Cookie) не подменяются, расшифровка не выполняется, после 403 повторов нет.
+    """
+    from lc_agent import hls
+
+    st = r.status_code
+    dl_hosts = cfg.download_hosts or cfg.allowed_hosts
+    if meta.protected:
+        out.result = _result(i, "skipped", "protected_stream", st, attempt, url, meta, final_url)
+        return out
+    if not host_allowed(meta.hls_url, dl_hosts):
+        out.result = _result(i, "skipped", "download_host_blocked", st, attempt, url, meta, final_url)
+        return out
+
+    async def fetch(u: str):
+        resp, _, body = await _follow(client, "GET", u, cfg, limiters.download, limiters, dl_hosts, max_body=MAX_PLAYLIST)
+        return resp.status_code, body.decode(resp.encoding or "utf-8", errors="replace")
+
+    tries = 0
+    while True:
+        tries += 1
+        try:
+            plan = await hls.plan_stream(fetch, meta.hls_url, cfg.hls_max_height)
+            break
+        except hls.HlsError as e:
+            if e.code in ("rate_limited", "retryable") and tries <= cfg.max_retries:
+                await sleep(retry_delay(tries - 1, cfg.retry_base, cfg.retry_max, rng))
+                continue
+            fallback = ("rate_limited", "retries_exhausted") if e.code == "rate_limited" else ("failed", "retries_exhausted")
+            status, reason = HLS_REASONS.get(e.code, fallback)
+            out.result = _result(i, status, reason, st, attempt, url, meta, final_url)
+            return out
+        except Blocked as b:
+            out.result = _result(i, "skipped", "download_host_blocked" if b.code == "redirect_blocked" else b.code,
+                                 st, attempt, url, meta, final_url)
+            return out
+        except (httpx.HTTPError, ParseError):
+            if tries <= cfg.max_retries:
+                await sleep(retry_delay(tries - 1, cfg.retry_base, cfg.retry_max, rng))
+                continue
+            out.result = _result(i, "failed", "preflight_network_error", st, attempt, url, meta, final_url)
+            return out
+    mime = "video/mp4" if plan.tracks[0].kind == "fmp4" else "video/mp2t"
+    res = _result(i, "download_queued", None, st, attempt, url, meta, final_url)
+    res.download_url, res.mime, res.size = meta.hls_url, mime, plan.est_size
+    res.extra = {**(res.extra or {}), "hls": {"height": plan.height, "bandwidth": plan.bandwidth,
+                                              "duration_s": plan.duration, "tracks": [t.name for t in plan.tracks]}}
+    out.result = res
+    out.plan = DownloadPlan(item_id=i, url=meta.hls_url, mime=mime, size=plan.est_size, etag=plan.fingerprint,
+                            accept_ranges=True, title=meta.title, kind="hls", tracks=[asdict(t) for t in plan.tracks],
+                            fingerprint=plan.fingerprint, duration=plan.duration, height=plan.height)
     return out

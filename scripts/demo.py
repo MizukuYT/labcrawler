@@ -124,12 +124,14 @@ class Demo:
 
     def s03(self):
         self.mock_post("/_admin/reset", {})
+        # каждый 20-й материал (id % 20 == 15) — шифрованный HLS-поток: он должен быть пропущен без скачивания
+        self.mock_post("/_admin/rules", [{"match": {"mod": [20, 15]}, "action": "hls", "params": {"mode": "encrypted"}}])
         self.mock_post("/_admin/config", {"latency_ms": 40, "file_size": 6 * 1024 * 1024, "slow_bps": 4 * 1024 * 1024})
         servers = "".join(
             f"  - {{name: agent-{i}, host: agent-{i}, ssh_port: 22, ssh_user: downloader, ssh_key: /run/secrets/worker-key, "
             f"threads: {t}, min_free_space_gb: 1, storage_path: /data/videos}}\n" for i, t in ((1, 4), (2, 8), (3, 16)))
         yaml = (f"job:\n  range: {{from: 0, to: {self.a.ids}}}\n  chunk_size: 500\n  lease_seconds: 15\n"
-                f"  global_rate_limit_rps: 120\n  url_template: \"http://mock:9000/{{id}}\"\n  allowed_hosts: [mock]\n"
+                f"  global_rate_limit_rps: 120\n  download_policy: open_streams\n  url_template: \"http://mock:9000/{{id}}\"\n  allowed_hosts: [mock]\n"
                 f"servers:\n{servers}")
         r = self.post("/api/jobs", json={"name": "demo-scenario", "config_yaml": yaml})
         r.raise_for_status()

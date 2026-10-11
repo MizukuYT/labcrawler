@@ -47,7 +47,9 @@ job:
   chunk_size: 5000                     # размер блока (1000–10000 рекомендуется)
   lease_seconds: 30
   url_template: "http://kinescope.io/{id}"
-  allowed_hosts: [kinescope.io]        # редиректы и ссылки загрузки только на эти хосты
+  allowed_hosts: [kinescope.io, kinescopecdn.net]   # редиректы и ссылки загрузки только на эти хосты (по умолчанию так для kinescope.io)
+  download_policy: open_streams        # explicit_only | open_streams (по умолчанию для kinescope.io — open_streams)
+  hls_max_height: null                 # потолок качества видео, например 720; по умолчанию — лучшее
   stop_on_consecutive_missing: null    # выключено по умолчанию
   stop_after_seconds: null
   stop_after_ids: null

@@ -279,3 +279,29 @@ async def test_soft_pause_releases_prefetched_and_finishes_current(fleet, mock):
     assert r.stats.checked == checked_at_pause and not r.ctxs                   # новых блоков не берёт
     assert fleet.op("resume").json()["state"] == "running"
     await wait_for(lambda: r.stats.checked > checked_at_pause + 20, timeout=30, what="работа продолжилась")
+
+
+async def test_open_streams_policy_downloads_hls_through_agents(fleet, mock, tmp_path):
+    """Политика open_streams: поток HLS (формат реального сервиса) скачивается агентом; шифрованный — нет."""
+    await conf_mock(mock, file_size=FILE, latency_ms=5, hls_segments=6, hls_segment_bytes=5000)
+    async with httpx.AsyncClient() as c:   # каждый 20-й материал (id % 20 == 15) — шифрованный поток
+        await c.post(f"{mock}/_admin/rules", json=[{"match": {"mod": [20, 15]}, "action": "hls", "params": {"mode": "encrypted"}}])
+    fleet.make_job(to=99, chunk=100, threads=(("w1", 4),), extra="  download_policy: open_streams\n")
+    await fleet.spawn("w1")
+    fleet.op("start")
+    await wait_for(lambda: completed(fleet), timeout=240, what="завершение")
+    items = {i["id"]: i for i in fleet.items()}
+    assert len(items) == 100
+    explicit = [i for i in range(100) if i % 10 == 0]
+    stream = [i for i in range(100) if i % 10 == 5 and i % 20 != 15]
+    protected = [i for i in range(100) if i % 20 == 15]
+    assert all(items[i]["status"] == "completed" for i in explicit + stream)              # и файл, и поток скачаны
+    assert all(items[i]["status"] == "skipped" and items[i]["reason_code"] == "protected_stream" for i in protected)
+    root = tmp_path / "w1" / "storage"
+    for i in stream:
+        d = root / str(i)[:3] / str(i)
+        assert (d / "video.mp4").exists() and Path(items[i]["local_path"]).exists()
+        meta = __import__("json").loads((d / "metadata.json").read_text(encoding="utf-8"))
+        assert meta["hls"]["kind"] == "hls" and meta["status"] == "completed"
+    for i in protected:
+        assert not (root / str(i)[:3] / str(i) / "video.mp4").exists()                    # шифрованное не скачано

@@ -15,7 +15,7 @@ import os
 import random
 import shutil
 import tempfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -63,6 +63,7 @@ class DownloadResult:
     resumed: bool = False
     already_present: bool = False
     attempts: int = 1
+    info: dict = field(default_factory=dict)     # сведения о HLS (дорожки, склейка)
 
 
 def _free(path: Path) -> int:
@@ -112,6 +113,7 @@ def _meta_fields(plan: DownloadPlan, meta: dict, res: DownloadResult, server: st
         "size": res.size, "mime": res.mime, "checksum": {"algorithm": "sha256", "value": res.sha256},
         "server": server, "local_path": str(res.path), "status": status,
         **({"extra": meta["extra"]} if meta.get("extra") else {}),
+        **({"hls": res.info} if res.info else {}),
     }
 
 
@@ -139,6 +141,12 @@ async def download(plan: DownloadPlan, dest_root: Path, meta: dict, *, client: h
                    free_fn: Callable[[Path], int] = _free, sleep=asyncio.sleep,
                    rng: random.Random | None = None) -> DownloadResult:
     """Скачать файл с повторными попытками. Исключения: DiskLow, Cancelled, DownloadError(фатальная)."""
+    if plan.kind == "hls":
+        from lc_agent.hlsdl import hls_download
+
+        return await hls_download(plan, dest_root, meta, client=client, limiters=limiters, cfg=cfg, min_free_gb=min_free_gb,
+                                  server=server, on_progress=on_progress, cancel=cancel, journal=journal,
+                                  free_fn=free_fn, sleep=sleep, rng=rng)
     dest_root = Path(dest_root)
     d = item_dir(dest_root, plan.item_id)
     d.mkdir(parents=True, exist_ok=True)

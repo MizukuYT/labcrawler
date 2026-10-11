@@ -63,6 +63,10 @@ class Config:
     rate_rps: float | None = None          # включает 429 при превышении
     rate_retry_after: int = 1
     etag_salt: str = ""
+    hls_mode: str = "open"                # open|separate|encrypted|live|forbidden|missing|asset_forbidden
+    hls_segments: int = 12
+    hls_segment_bytes: int = 20000
+    hls_init_bytes: int = 800
 
 
 class State:
@@ -80,6 +84,7 @@ class State:
         self.dropped_ids: set[int] = set()
         self.inflight = 0
         self.max_inflight = 0
+        self.vids: dict[str, int] = {}
 
     def record(self, status: int, path_kind: str) -> None:
         self.total += 1
