@@ -1,0 +1,255 @@
+"""Аутентификация, роли, сессии, CSRF, токены агентов (раздел 14)."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import os
+import secrets as pysecrets
+import time
+import uuid
+from collections import defaultdict, deque
+from dataclasses import dataclass
+from enum import IntEnum
+
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError
+from fastapi import Depends, Header, HTTPException, Request
+from itsdangerous import BadSignature, URLSafeTimedSerializer
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from lc_coordinator import models as m
+from lc_coordinator.db import get_session
+
+SESSION_COOKIE = "lc_session"
+CSRF_HEADER = "X-CSRF-Token"
+AGENT_API_MAJOR = 1
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+class Role(IntEnum):
+    viewer = 1
+    operator = 2
+    administrator = 3
+
+
+@dataclass
+class Settings:
+    session_secret: str
+    secure_cookies: bool = True
+    session_ttl_s: int = 8 * 3600
+    login_max_attempts: int = 5
+    login_window_s: int = 60
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        secret = os.environ.get("LC_SESSION_SECRET")
+        if not secret:
+            path = os.environ.get("LC_SESSION_SECRET_FILE")
+            if path and os.path.exists(path):
+                secret = open(path, encoding="utf-8").read().strip()
+        if not secret:
+            # эфемерный секрет: сессии не переживают рестарт, но дыры нет
+            secret = pysecrets.token_urlsafe(48)
+        return cls(session_secret=secret, secure_cookies=os.environ.get("LC_INSECURE_COOKIES") != "1")
+
+
+_ph = PasswordHasher()
+
+
+def hash_password(password: str) -> str:
+    return _ph.hash(password)
+
+
+def verify_password(password: str, hashed: str) -> bool:
+    try:
+        return _ph.verify(hashed, password)
+    except (VerificationError, InvalidHashError):
+        return False
+
+
+def sha256_hex(s: str) -> str:
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
+def new_token() -> str:
+    return pysecrets.token_urlsafe(32)
+
+
+# ---------------------------------------------------------------- users / roles
+
+def ensure_roles(s: Session) -> dict[str, int]:
+    have = {r.name: r.id for r in s.scalars(select(m.Role))}
+    for r in Role:
+        if r.name not in have:
+            row = m.Role(name=r.name)
+            s.add(row)
+            s.flush()
+            have[r.name] = row.id
+    return have
+
+
+def create_user(s: Session, username: str, password: str, role: Role) -> m.User:
+    roles = ensure_roles(s)
+    u = m.User(username=username, password_hash=hash_password(password))
+    s.add(u)
+    s.flush()
+    s.add(m.UserRole(user_id=u.id, role_id=roles[role.name]))
+    s.flush()
+    return u
+
+
+def user_role(s: Session, user_id: int) -> Role | None:
+    names = s.scalars(
+        select(m.Role.name).join(m.UserRole, m.UserRole.role_id == m.Role.id).where(m.UserRole.user_id == user_id)
+    ).all()
+    ranks = [Role[n] for n in names if n in Role.__members__]
+    return max(ranks) if ranks else None
+
+
+# ---------------------------------------------------------------- sessions
+
+class SessionManager:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self._ser = URLSafeTimedSerializer(settings.session_secret, salt="lc-session")
+
+    def issue(self, user_id: int) -> tuple[str, str]:
+        csrf = pysecrets.token_urlsafe(24)
+        return self._ser.dumps({"uid": user_id, "csrf": csrf}), csrf
+
+    def read(self, cookie: str | None) -> dict | None:
+        if not cookie:
+            return None
+        try:
+            return self._ser.loads(cookie, max_age=self.settings.session_ttl_s)
+        except BadSignature:
+            return None
+
+
+class LoginLimiter:
+    """Не более N неудачных попыток входа за окно с одного IP."""
+
+    def __init__(self, max_attempts: int, window_s: int, clock=time.monotonic):
+        self.max, self.window, self.clock = max_attempts, window_s, clock
+        self._fails: dict[str, deque[float]] = defaultdict(deque)
+
+    def _trim(self, key: str) -> deque[float]:
+        q = self._fails[key]
+        now = self.clock()
+        while q and now - q[0] > self.window:
+            q.popleft()
+        return q
+
+    def blocked(self, key: str) -> bool:
+        return len(self._trim(key)) >= self.max
+
+    def fail(self, key: str) -> None:
+        self._trim(key).append(self.clock())
+
+    def reset(self, key: str) -> None:
+        self._fails.pop(key, None)
+
+
+@dataclass
+class CurrentUser:
+    id: int
+    username: str
+    role: Role
+
+
+def _state(request: Request):
+    return request.app.state
+
+
+def current_user_optional(request: Request, s: Session = Depends(get_session)) -> CurrentUser | None:
+    st = _state(request)
+    data = st.sessions.read(request.cookies.get(SESSION_COOKIE))
+    if not data:
+        return None
+    if request.method not in SAFE_METHODS:
+        sent = request.headers.get(CSRF_HEADER, "")
+        if not hmac.compare_digest(sent, data["csrf"]):
+            raise HTTPException(403, "CSRF-токен отсутствует или неверен")
+    u = s.get(m.User, data["uid"])
+    if not u or not u.is_active:
+        return None
+    role = user_role(s, u.id)
+    if role is None:
+        return None
+    return CurrentUser(u.id, u.username, role)
+
+
+def require_role(min_role: Role):
+    def dep(user: CurrentUser | None = Depends(current_user_optional)) -> CurrentUser:
+        if user is None:
+            raise HTTPException(401, "требуется вход")
+        if user.role < min_role:
+            raise HTTPException(403, f"недостаточно прав: нужна роль {min_role.name}")
+        return user
+
+    return dep
+
+
+# ---------------------------------------------------------------- агенты
+
+def check_agent_api(x_agent_api: str | None) -> None:
+    if x_agent_api is None:
+        return
+    try:
+        major = int(x_agent_api.split(".")[0])
+    except ValueError:
+        raise HTTPException(400, "некорректный X-Agent-Api") from None
+    if major != AGENT_API_MAJOR:
+        raise HTTPException(426, f"несовместимая версия API агента: {x_agent_api}")
+
+
+def current_worker(
+    authorization: str | None = Header(None),
+    x_agent_api: str | None = Header(None),
+    s: Session = Depends(get_session),
+) -> m.Worker:
+    check_agent_api(x_agent_api)
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(401, "нужен токен агента")
+    token_hash = sha256_hex(authorization[7:].strip())
+    w = s.scalars(select(m.Worker).where(m.Worker.token_hash == token_hash)).first()
+    if not w:
+        raise HTTPException(401, "неверный токен агента")
+    return w
+
+
+def require_worker(worker_id: uuid.UUID, w: m.Worker = Depends(current_worker)) -> m.Worker:
+    """Агент может обращаться только к собственным ресурсам /api/workers/{worker_id}/…"""
+    if w.id != worker_id:
+        raise HTTPException(403, "токен не принадлежит этому агенту")
+    return w
+
+
+def issue_enrollment_token(s: Session, w: m.Worker) -> str:
+    """Одноразовый токен регистрации (показывается один раз, хранится только хэш)."""
+    t = new_token()
+    w.enroll_token_hash = sha256_hex(t)
+    s.flush()
+    return t
+
+
+rotate_enrollment_token = issue_enrollment_token
+
+
+def register_agent(s: Session, w: m.Worker, enroll_token: str) -> str:
+    """Меняет одноразовый enrollment-токен на токен агента."""
+    if not w.enroll_token_hash or not hmac.compare_digest(w.enroll_token_hash, sha256_hex(enroll_token)):
+        raise HTTPException(401, "неверный или уже использованный токен регистрации")
+    w.enroll_token_hash = None
+    return issue_agent_token(s, w)
+
+
+def issue_agent_token(s: Session, w: m.Worker) -> str:
+    t = new_token()
+    w.token_hash = sha256_hex(t)
+    s.flush()
+    return t
+
+
+rotate_agent_token = issue_agent_token
