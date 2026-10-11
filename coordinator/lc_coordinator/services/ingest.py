@@ -85,7 +85,8 @@ def _apply(s: Session, w: m.Worker, ch: m.RangeChunk, item: m.Item, r: ItemResul
         return
     if new == ItemStatus.completed and r.status != "completed":
         return  # запоздалое «found» после «completed»: метаданные уже есть
-    if any(v is not None for v in (r.title, r.source_url, r.download_url, r.mime, r.size, r.extra)):
+    # метаданные есть только у найденных материалов (source_url есть у любого результата и признаком не служит)
+    if any(v is not None for v in (r.title, r.download_url, r.mime, r.size, r.extra)):
         _upsert_metadata(s, item, r)
     if r.status in ("downloading", "completed", "download_queued") or r.local_path:
         _upsert_download(s, w, item, r)

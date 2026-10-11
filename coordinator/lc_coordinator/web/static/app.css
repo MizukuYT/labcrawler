@@ -26,7 +26,7 @@ h1 { font-size: 1.4rem; margin: 0 0 .75rem; } h2 { font-size: 1.1rem; margin: 1.
 .nav a.active:hover { background: var(--accent); }
 .who { color: var(--muted); font-size: .9rem; }
 main { padding: var(--gutter); max-width: 1400px; margin: 0 auto; }
-.grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+.grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
 .grid.wide { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; min-width: 0; }
 .card .k { color: var(--muted); font-size: .8rem; } .card .v { font-size: 1.35rem; font-weight: 650; word-break: break-word; }

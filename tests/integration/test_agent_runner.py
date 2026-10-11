@@ -251,3 +251,24 @@ async def test_partial_download_survives_agent_crash(fleet, mock, tmp_path):
     assert hashlib.sha256(final.read_bytes()).hexdigest() == sha256_of(0, big)
     items = {i["id"]: i for i in fleet.items()}
     assert items[0]["status"] == "completed" and items[0]["checksum"] == sha256_of(0, big)
+
+
+async def test_soft_pause_releases_prefetched_and_finishes_current(fleet, mock):
+    """Раздел 11.3: мягкая пауза не выдаёт новых блоков, текущие дорабатываются; нетронутые возвращаются сразу."""
+    await conf_mock(mock, file_size=FILE, latency_ms=25)
+    fleet.make_job(to=19999, chunk=400, threads=(("w1", 4),))
+    r = await fleet.spawn("w1")
+    fleet.op("start")
+    await wait_for(lambda: len(r.ctxs) == 2 and r.stats.checked > 20, what="один блок в работе и один предзапрошен")
+    assert fleet.op("pause").json()["state"] == "pausing"
+    await wait_for(lambda: fleet.job()["state"] == "paused", timeout=60, what="переход в paused")
+    with Session(fleet.engine) as s:
+        statuses = Counter(c.status for c in s.query(m.RangeChunk))
+        assert statuses["leased"] == 0 and statuses["done"] >= 1               # текущий блок дорабатан до конца
+        started_chunks = [c for c in s.query(m.RangeChunk) if c.next_id > c.range_start]
+        assert all(c.status in ("done", "queued") for c in s.query(m.RangeChunk))
+    checked_at_pause = r.stats.checked
+    await asyncio.sleep(2.0)
+    assert r.stats.checked == checked_at_pause and not r.ctxs                   # новых блоков не берёт
+    assert fleet.op("resume").json()["state"] == "running"
+    await wait_for(lambda: r.stats.checked > checked_at_pause + 20, timeout=30, what="работа продолжилась")

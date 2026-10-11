@@ -79,6 +79,7 @@ class ChunkCtx:
     pending_dl: set[int] = field(default_factory=set)
     outbox: list[ItemResult] = field(default_factory=list)
     check_done: bool = False
+    started: bool = False        # фаза проверок начата (иначе блок только предзапрошен)
     lost: bool = False
     leased_mono: float = field(default_factory=time.monotonic)
     last_contact: float = field(default_factory=time.monotonic)
@@ -271,7 +272,16 @@ class AgentRunner:
         self.disabled = "disabled" in resp.commands or bool(self.desired.get("disabled"))
         for cmd in resp.commands:
             self._handle_command(cmd)
+        if (self.desired.get("job_state") or "") in ("pausing", "paused"):
+            self._release_unstarted()   # мягкая пауза: нетронутые (предзапрошенные) блоки возвращаются сразу
         return resp
+
+    def _release_unstarted(self) -> None:
+        for c in self.ctxs:
+            if not c.started and not c.check_done and not c.lost and not c.cancel.is_set():
+                c.cancel.set()
+                c.check_done = True      # проверки не начинались: ждать нечего, финализатор вернёт блок
+                c.changed.set()
 
     async def _heartbeat_loop(self) -> None:
         while not self.stopping:
@@ -380,6 +390,7 @@ class AgentRunner:
     async def _process_chunk(self, ctx: ChunkCtx) -> None:
         ids = ctx.ids
         B = self.cfg.batch_size
+        ctx.started = True
         try:
             for k in range(0, len(ids), B):
                 if ctx.cancel.is_set() or ctx.lost or self.stopping:

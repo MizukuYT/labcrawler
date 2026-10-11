@@ -46,16 +46,24 @@ def counts(engine, jid):
 
 def test_resending_same_batch_creates_no_duplicates(env, engine):
     a, ch = start(env)
-    batch = [done_item(1), done_item(2), item(3, "not_found", http_status=404), item(4, "skipped", reason_code="download_not_allowed")]
+    batch = [done_item(1), done_item(2), item(3, "not_found", http_status=404, source_url="http://mock/3"),
+             item(4, "skipped", reason_code="download_not_allowed", source_url="http://mock/4")]
     for _ in range(3):
         r = progress(a, ch, batch, next_id=5)
         assert r.status_code == 200 and r.json()["saved"] == 4
     c = counts(engine, env.job_id)
-    assert c == {"items": 4, "meta": 2, "downloads": 2, "files": 2}      # критерий 5
+    assert c == {"items": 4, "meta": 2, "downloads": 2, "files": 2}      # критерий 5; метаданные только у найденных
     with Session(engine) as s:
         f = s.query(m.FileRec).join(m.Download).join(m.Item).filter(m.Item.external_id == 1).one()
         assert f.storage_path == f"{ROOT}/1/1/video.mp4" and f.checksum == "ab" * 32 and f.server_name == "w2"
         assert s.get(m.RangeChunk, ch["chunk_id"]).next_id == 5
+
+
+def test_not_found_items_get_no_metadata_row(env, engine):
+    a, ch = start(env)
+    progress(a, ch, [item(i, "not_found", http_status=404, source_url=f"http://mock/{i}") for i in range(1, 30)], next_id=30)
+    c = counts(engine, env.job_id)
+    assert c["items"] == 29 and c["meta"] == 0
 
 
 def test_completed_is_not_regressed_by_late_message(env, engine):

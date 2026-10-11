@@ -51,8 +51,8 @@
     var url = el.getAttribute("data-refresh");
     var interval = parseInt(el.getAttribute("data-interval") || "3000", 10);
     var busy = false;
-    function tick() {
-      if (document.hidden || busy) return;
+    function tick(force) {
+      if ((document.hidden && force !== true) || busy) return;
       busy = true;
       fetch(url, { credentials: "same-origin" }).then(function (r) {
         if (r.status === 401 || (r.redirected && r.url.indexOf("/login") >= 0)) { location.href = "/login"; return null; }
@@ -65,8 +65,9 @@
       })
         .catch(function () {}).then(function () { busy = false; });
     }
-    tick();
+    tick(true);                       // первая загрузка — всегда, даже если вкладка ещё считается скрытой
     setInterval(tick, interval);
+    document.addEventListener("visibilitychange", function () { if (!document.hidden) tick(true); });
   });
 
   document.addEventListener("click", function (e) {
