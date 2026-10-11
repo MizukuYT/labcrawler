@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Панель · LabCrawler{% endblock %}
+{% block content %}
+<h1>Панель</h1>
+{% if jobs %}
+<div class="row">
+  <label for="jobsel" class="muted">Задание</label>
+  <select id="jobsel" data-nav="/?job=">
+    {% for j in jobs %}<option value="{{ j.id }}" {% if job and j.id == job.id %}selected{% endif %}>#{{ j.id }} · {{ j.name }} · {{ j.state }}</option>{% endfor %}
+  </select>
+  {% if job %}<a href="/jobs/{{ job.id }}">Управление</a>{% endif %}
+</div>
+{% endif %}
+<div data-refresh="/ui/f/dashboard{% if job %}?job={{ job.id }}{% endif %}" data-interval="3000">
+  <p class="muted">Загрузка…</p>
+</div>
+{% endblock %}

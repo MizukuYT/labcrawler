@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}{{ w.name }} · LabCrawler{% endblock %}
+{% block content %}
+<h1>Сервер {{ w.name }}</h1>
+<p><a href="/workers">← все серверы</a>
+{% if user.role >= Role.administrator %} · <a href="/ssh/{{ w.id }}">SSH-терминал</a>{% endif %}</p>
+<div data-refresh="/ui/f/worker/{{ w.id }}" data-interval="3000"><p class="muted">Загрузка…</p></div>
+{% endblock %}

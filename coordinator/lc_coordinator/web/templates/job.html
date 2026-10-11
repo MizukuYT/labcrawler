@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}Задание #{{ j.id }} · LabCrawler{% endblock %}
+{% block content %}
+{% set can = user.role >= Role.operator %}
+<h1>Задание #{{ j.id }} · {{ j.name }} <span class="badge {{ j.state }}">{{ j.state }}</span></h1>
+<p><a href="/jobs">← все задания</a> · <a href="/?job={{ j.id }}">панель</a> · <a href="/items?job={{ j.id }}">результаты</a> · <a href="/logs?job={{ j.id }}">журнал</a></p>
+
+<dl class="kv">
+  <dt>Диапазон</dt><dd class="mono">[{{ j.range_start }}, {% if j.range_end is none %}∞){% else %}{{ j.range_end }}]{% endif %}</dd>
+  <dt>Размер блока / аренда</dt><dd>{{ j.chunk_size }} ID / {{ j.lease_seconds }} с</dd>
+  <dt>Глобальный лимит</dt><dd>{{ jc.get('global_rate_limit_rps') }} запросов/с</dd>
+  <dt>Тайм-аут / повторы</dt><dd>{{ jc.get('request_timeout_seconds') }} с / {{ jc.get('max_retries') }}</dd>
+  <dt>Условие по пропускам</dt><dd>{{ jc.get('stop_on_consecutive_missing') or 'выключено' }}</dd>
+  <dt>Попытка</dt><dd>{{ j.attempt_no }}{% if j.stop_reason %} · причина завершения: {{ j.stop_reason }}{% endif %}</dd>
+</dl>
+
+{% if can %}
+<h2>Управление</h2>
+<div class="row" data-controls>
+  {% set s = j.state %}
+  <button class="primary" data-post="/ui/jobs/{{ j.id }}/start" {% if s != 'created' %}disabled{% endif %}>Запустить</button>
+  <button data-post="/ui/jobs/{{ j.id }}/pause" {% if s != 'running' %}disabled{% endif %} title="Новые блоки не выдаются, текущие дорабатываются">Мягкая пауза</button>
+  <button data-post="/ui/jobs/{{ j.id }}/resume" {% if s not in ('paused', 'stopped') %}disabled{% endif %}>Возобновить</button>
+  <button class="danger" data-post="/ui/jobs/{{ j.id }}/stop" data-confirm="Остановить немедленно? Активные операции будут отменены с сохранением контрольных точек." {% if s not in ('running', 'pausing', 'paused') %}disabled{% endif %}>Остановить</button>
+  <button data-post="/ui/jobs/{{ j.id }}/retry-failed" {% if s in ('created', 'validating') %}disabled{% endif %}>Повторить ошибочные</button>
+  <button data-post="/ui/jobs/{{ j.id }}/restart" data-confirm="Новая попытка: диапазон будет пройден заново (завершённые загрузки не дублируются). Продолжить?" {% if s not in ('completed', 'failed', 'stopped') %}disabled{% endif %}>Перезапуск (новая попытка)</button>
+</div>
+
+<h2>Потоки и ограничения скорости (без остановки задания)</h2>
+<form data-post="/ui/jobs/{{ j.id }}/live" class="card">
+  <div class="inline-fields row">
+    <div><label for="tg">Потоки по умолчанию</label><input id="tg" name="threads_global" type="number" min="1" max="4096" value="{{ jc.get('threads') or '' }}"></div>
+    <div><label for="gr">Глобальный лимит, запросов/с</label><input id="gr" name="global_rate_limit_rps" type="number" step="0.1" min="0.1" value="{{ jc.get('global_rate_limit_rps') }}"></div>
+    <div><label for="dr">Лимит загрузок, запросов/с</label><input id="dr" name="download_rate_limit_rps" type="number" step="0.1" min="0.1" value="{{ jc.get('download_rate_limit_rps') or '' }}"></div>
+  </div>
+  <div class="scroll"><table>
+    <thead><tr><th>Сервер</th><th>Потоки</th><th>Лимит сервера, зап./с</th></tr></thead>
+    <tbody>
+    {% for l, w in links %}
+      <tr><td>{{ w.name }}</td>
+        <td><input name="threads::{{ w.name }}" type="number" min="1" max="4096" value="{{ l.threads or '' }}" aria-label="потоки {{ w.name }}"></td>
+        <td><input name="worker_rate_limits::{{ w.name }}" type="number" step="0.1" min="0.1" value="{{ l.rate_limit_rps or '' }}" aria-label="лимит {{ w.name }}"></td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <div class="row"><button class="primary" type="submit">Применить</button></div>
+</form>
+{% endif %}
+
+<h2>Серверы задания</h2>
+<div class="scroll"><table>
+  <thead><tr><th>Сервер</th><th>Состояние</th><th>В задании</th><th class="num">Потоки</th><th></th></tr></thead>
+  <tbody>
+  {% for l, w in links %}
+    <tr><td><a href="/workers/{{ w.id }}">{{ w.name }}</a> <span class="muted">{{ w.host }}</span></td>
+      <td><span class="badge {{ w.status }}">{{ w.status }}</span></td>
+      <td>{{ 'включён' if l.enabled else 'отключён' }}</td><td class="num">{{ l.threads or '—' }}</td>
+      <td>{% if can %}<button data-post="/ui/jobs/{{ j.id }}/servers/{{ w.name }}/enabled" data-body='{"enabled": {{ 'false' if l.enabled else 'true' }}}'>{{ 'Отключить' if l.enabled else 'Включить' }}</button>{% endif %}</td></tr>
+  {% else %}<tr><td colspan="5" class="muted">серверы не добавлены</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+
+{% if user.role >= Role.administrator %}
+<h3>Добавить сервер (не останавливая задание)</h3>
+<form data-post="/ui/jobs/{{ j.id }}/servers" class="card">
+  <div class="row">
+    <div><label for="sn">Имя</label><input id="sn" name="name" required maxlength="64"></div>
+    <div><label for="sh">Хост (SSH)</label><input id="sh" name="host" required></div>
+    <div><label for="sp">SSH-порт</label><input id="sp" name="ssh_port" type="number" value="22" min="1" max="65535"></div>
+    <div><label for="su">Пользователь</label><input id="su" name="ssh_user"></div>
+    <div><label for="sk">Ссылка на SSH-ключ</label><input id="sk" name="ssh_key" placeholder="/run/secrets/worker-key"></div>
+  </div>
+  <div class="row">
+    <div><label for="ss">Каталог хранения</label><input id="ss" name="storage_path" required value="/data/videos"></div>
+    <div><label for="st">Потоки</label><input id="st" name="threads" type="number" min="1"></div>
+    <div><label for="sm">Резерв места, ГБ</label><input id="sm" name="min_free_space_gb" type="number" min="0" step="0.5" value="10"></div>
+  </div>
+  <div class="row"><button class="primary" type="submit">Добавить</button></div>
+</form>
+<pre id="tokens" class="mono card" hidden></pre>
+{% endif %}
+
+<h2>История</h2>
+<div class="scroll"><table>
+  <thead><tr><th>Время</th><th>Операция</th><th>Сообщение</th></tr></thead>
+  <tbody>
+  {% for e in history %}<tr><td>{{ e.ts | dt_h }}</td><td class="mono">{{ e.op }}</td><td>{{ e.message }}</td></tr>
+  {% else %}<tr><td colspan="3" class="muted">событий нет</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+{% endblock %}

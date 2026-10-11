@@ -1,0 +1,69 @@
+{% set j = d.job %}{% set st = d.stats %}{% set sp = d.speed %}
+<div class="row">
+  <strong>#{{ j.id }} {{ j.name }}</strong>
+  <span class="badge {{ j.state }}">{{ j.state }}</span>
+  <span class="muted">попытка {{ j.attempt_no }}</span>
+  <span class="mono" data-range>диапазон: [{{ j.range['from'] }}, {% if j.range['to'] is none %}∞){% else %}{{ j.range['to'] }}]{% endif %}</span>
+  {% if j.stop_reason %}<span class="muted">причина завершения: {{ j.stop_reason }}</span>{% endif %}
+</div>
+
+<div class="card">
+  <div class="k">Глобальный прогресс</div>
+  {% if d.ratio is not none %}
+    <progress max="100" value="{{ (d.ratio * 100) | round(1) }}"></progress>
+    <div class="s">{{ (d.ratio * 100) | round(2) }} % · {{ st.processed | num_h }} из {{ st.total_ids | num_h }}</div>
+  {% else %}
+    <progress max="100"></progress>
+    <div class="s">диапазон без верхней границы · обработано {{ st.processed | num_h }}</div>
+  {% endif %}
+</div>
+
+<h2>Показатели</h2>
+<div class="grid">
+  <div class="card"><div class="k">Обработано идентификаторов</div><div class="v" data-processed>{{ st.processed | num_h }}</div></div>
+  <div class="card"><div class="k">Найдено материалов</div><div class="v">{{ st.found | num_h }}</div></div>
+  <div class="card"><div class="k">Загружено файлов</div><div class="v">{{ st.downloaded | num_h }}</div></div>
+  <div class="card"><div class="k">Ошибок</div><div class="v">{{ st.errors | num_h }}</div></div>
+  <div class="card"><div class="k">Скорость обработки</div><div class="v">{{ sp.ids_per_s | num_h(1) }} ID/с</div><div class="s">средняя {{ sp.avg_ids_per_s | num_h(1) }} ID/с</div></div>
+  <div class="card"><div class="k">Скорость загрузки</div><div class="v">{{ sp.download_bps | rate_h }}</div><div class="s">средняя {{ sp.avg_download_bps | rate_h }}</div></div>
+  <div class="card"><div class="k">Объём загруженного</div><div class="v">{{ st.bytes_downloaded | bytes_h }}</div></div>
+  <div class="card">
+    <div class="k">Оставшееся время</div>
+    {% if d.eta_indeterminate %}
+      <div class="v" data-eta="indeterminate">неопределённо</div>
+    {% else %}
+      <div class="v" data-eta="{{ sp.eta_seconds if sp.eta_seconds is not none else 'unknown' }}">{{ sp.eta_seconds | dur_h }}</div>
+    {% endif %}
+  </div>
+  <div class="card"><div class="k">Активные серверы</div><div class="v">{{ d.active_servers }} / {{ d.servers_total }}</div></div>
+  <div class="card"><div class="k">Активные потоки</div><div class="v" data-threads>{{ sp.active_threads }}</div></div>
+</div>
+
+{% if d.alerts %}
+<h2>Предупреждения</h2>
+{% for a in d.alerts %}<div class="alert"><strong>{{ a.code }}</strong>: {{ a.message }} <span class="muted">· {{ a.ts | dt_h }}</span></div>{% endfor %}
+{% endif %}
+
+<h2>Статусы идентификаторов</h2>
+<div class="row">
+  {% for k, v in st.by_status.items() | sort %}<span class="badge {{ k }}">{{ k }}: {{ v | num_h }}</span>{% else %}<span class="muted">пока нет данных</span>{% endfor %}
+</div>
+
+<h2>Серверы</h2>
+<div class="scroll"><table>
+  <thead><tr><th>Сервер</th><th>Состояние</th><th class="num">Потоки</th><th>Блок</th><th class="num">ID/с</th><th class="num">Загрузка</th><th class="num">CPU</th><th>Heartbeat</th></tr></thead>
+  <tbody>
+  {% for w in d.workers %}
+    <tr>
+      <td><a href="/workers/{{ w.id }}">{{ w.name }}</a></td>
+      <td><span class="badge {{ w.status }}">{{ w.status }}</span></td>
+      <td class="num">{{ w.active_checks }} / {{ w.threads or '—' }}</td>
+      <td class="mono">{% for c in w.chunks %}{{ c.start }}–{{ c.end }}{% if not loop.last %}, {% endif %}{% else %}—{% endfor %}</td>
+      <td class="num">{{ w.ids_per_s | num_h(1) }}</td>
+      <td class="num">{{ w.download_bps | rate_h }}</td>
+      <td class="num">{{ w.cpu | num_h(0) }}{% if w.cpu is not none %} %{% endif %}</td>
+      <td>{{ w.heartbeat_age | ago_h }}</td>
+    </tr>
+  {% else %}<tr><td colspan="8" class="muted">серверы не подключены</td></tr>{% endfor %}
+  </tbody>
+</table></div>

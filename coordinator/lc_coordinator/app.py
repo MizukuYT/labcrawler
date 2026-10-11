@@ -4,7 +4,9 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from pathlib import Path
 from sqlalchemy.exc import DBAPIError, OperationalError
 
 from lc_coordinator.security import LoginLimiter, SessionManager, Settings
@@ -39,10 +41,17 @@ def create_app(settings: Settings | None = None, background: bool = True, fast_s
                             headers={"Retry-After": "5"})
 
     from lc_coordinator.api import auth, jobs, workers
+    from lc_coordinator.web import views
+
+    @app.exception_handler(views.LoginRedirect)
+    async def to_login(request: Request, exc: Exception):
+        return RedirectResponse("/login", status_code=303)
 
     app.include_router(auth.router)
     app.include_router(jobs.router)
     app.include_router(workers.router)
+    app.include_router(views.router)
+    app.mount("/static", StaticFiles(directory=str(Path(views.__file__).parent / "static")), name="static")
 
     @app.get("/api/health")
     def health():

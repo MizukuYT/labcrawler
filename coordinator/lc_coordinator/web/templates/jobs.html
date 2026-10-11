@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Задания · LabCrawler{% endblock %}
+{% block content %}
+<h1>Задания</h1>
+<div class="scroll"><table>
+  <thead><tr><th>#</th><th>Название</th><th>Состояние</th><th>Диапазон</th><th>Создано</th><th></th></tr></thead>
+  <tbody>
+  {% for j in jobs %}
+    <tr>
+      <td>{{ j.id }}</td><td>{{ j.name }}</td><td><span class="badge {{ j.state }}">{{ j.state }}</span></td>
+      <td class="mono">[{{ j.range['from'] }}, {% if j.range['to'] is none %}∞){% else %}{{ j.range['to'] }}]{% endif %}</td>
+      <td>{{ j.created_at | dt_h }}</td>
+      <td><a href="/jobs/{{ j.id }}">открыть</a> · <a href="/?job={{ j.id }}">панель</a></td>
+    </tr>
+  {% else %}<tr><td colspan="6" class="muted">заданий пока нет</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+
+{% if user.role >= Role.operator %}
+<h2>Создать задание</h2>
+<form data-post="/ui/jobs/create">
+  <label for="jn">Название</label>
+  <input id="jn" name="name" maxlength="128" placeholder="например: перебор 0–500000">
+  <label for="jc">Конфигурация (YAML): диапазон, серверы, потоки, лимиты, повторы, тайм-аут, условия остановки</label>
+  <textarea id="jc" name="config_yaml" spellcheck="false" required>{{ example }}</textarea>
+  <p class="muted">Секреты (SSH-ключи) указываются только ссылкой на файл/менеджер секретов, не значением.</p>
+  <div class="row"><button class="primary" type="submit">Создать</button></div>
+</form>
+<pre id="tokens" class="mono card" hidden></pre>
+{% endif %}
+{% endblock %}

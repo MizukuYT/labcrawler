@@ -1,0 +1,240 @@
+import re
+from datetime import datetime, timezone
+
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from lc_coordinator import models as m
+from tests.conftest import JOB_YAML, PASSWORDS
+from tests.integration.conftest import ENV_YAML
+
+GB = 1024 ** 3
+XSS = "<script>alert(1)</script>"
+
+
+def login_form(app, role):
+    c = TestClient(app, base_url="https://testserver", follow_redirects=False)
+    r = c.post("/login", data={"username": role, "password": PASSWORDS[role]})
+    return c, r
+
+
+def csrf_of(client):
+    html = client.get("/").text
+    return re.search(r'name="csrf-token" content="([^"]+)"', html).group(1)
+
+
+def test_login_flow_and_redirects(lc_app):
+    c = TestClient(lc_app, base_url="https://testserver", follow_redirects=False)
+    r = c.get("/")
+    assert r.status_code == 303 and r.headers["location"] == "/login"
+    assert c.get("/login").status_code == 200 and "Вход" in c.get("/login").text
+    bad = c.post("/login", data={"username": "viewer", "password": "nope"})
+    assert bad.status_code == 303 and bad.headers["location"] == "/login?error=1"
+    ok = c.post("/login", data={"username": "viewer", "password": PASSWORDS["viewer"]})
+    assert ok.status_code == 303 and ok.headers["location"] == "/"
+    assert "httponly" in ok.headers["set-cookie"].lower() and "samesite=strict" in ok.headers["set-cookie"].lower()
+    assert c.get("/").status_code == 200
+
+
+def test_login_rate_limited(lc_app):
+    c = TestClient(lc_app, base_url="https://testserver", follow_redirects=False)
+    for _ in range(5):
+        c.post("/login", data={"username": "viewer", "password": "bad"})
+    r = c.post("/login", data={"username": "viewer", "password": PASSWORDS["viewer"]})
+    assert r.status_code == 429
+
+
+def test_pages_security_headers_and_no_inline_scripts(lc_app):
+    c, _ = login_form(lc_app, "administrator")
+    for path in ("/", "/workers", "/jobs", "/items", "/logs", "/audit", "/login"):
+        r = c.get(path)
+        assert r.status_code == 200, path
+        csp = r.headers["content-security-policy"]
+        assert "script-src 'self'" in csp and "unsafe-inline" not in csp and "unsafe-eval" not in csp
+        assert r.headers["x-frame-options"] == "DENY" and r.headers["x-content-type-options"] == "nosniff"
+        assert not re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", r.text), path           # нет inline-скриптов
+        assert 'style="' not in r.text, path                                          # нет inline-стилей
+        assert 'name="viewport"' in r.text                                            # адаптивная вёрстка
+    assert c.get("/static/app.js").status_code == 200 and c.get("/static/app.css").status_code == 200
+
+
+def test_refresh_interval_is_at_most_5_seconds(lc_app):
+    c, _ = login_form(lc_app, "viewer")
+    for path in ("/", "/workers"):
+        ivs = [int(x) for x in re.findall(r'data-interval="(\d+)"', c.get(path).text)]
+        assert ivs and all(i <= 5000 for i in ivs), path
+
+
+def test_role_gating_of_pages_and_actions(lc_app, clients):
+    cv, _ = login_form(lc_app, "viewer")
+    co, _ = login_form(lc_app, "operator")
+    assert cv.get("/audit").status_code == 403 and co.get("/audit").status_code == 403
+    assert "Управление" not in cv.get("/jobs").text and "Создать задание" not in cv.get("/jobs").text
+    assert "Создать задание" in co.get("/jobs").text
+    r = cv.post("/ui/jobs/create", json={"config_yaml": JOB_YAML}, headers={"X-CSRF-Token": csrf_of(cv)})
+    assert r.status_code == 403
+
+
+def test_csrf_on_ui_actions(lc_app):
+    co, _ = login_form(lc_app, "operator")
+    assert co.post("/ui/jobs/create", json={"config_yaml": JOB_YAML}).status_code == 403
+    assert co.post("/ui/jobs/create", json={"config_yaml": JOB_YAML}, headers={"X-CSRF-Token": "x"}).status_code == 403
+    r = co.post("/ui/jobs/create", json={"config_yaml": JOB_YAML, "name": "web"}, headers={"X-CSRF-Token": csrf_of(co)})
+    assert r.status_code == 200 and r.json()["ok"] and r.json()["redirect"].startswith("/jobs/")
+    assert set(r.json()["enrollment_tokens"]) == {"w1", "w2"}
+
+
+def test_ui_create_validation_errors_are_readable(lc_app):
+    co, _ = login_form(lc_app, "operator")
+    h = {"X-CSRF-Token": csrf_of(co)}
+    bad = JOB_YAML.replace("{from: 0, to: 99}", "{from: 9, to: 3}")
+    r = co.post("/ui/jobs/create", json={"config_yaml": bad}, headers=h)
+    assert r.status_code == 422 and "A <= B" in r.json()["message"]
+    assert co.post("/ui/jobs/create", json={"config_yaml": "job: ["}, headers=h).status_code == 422
+
+
+def test_job_controls_from_ui(lc_app, clients, engine):
+    co, _ = login_form(lc_app, "operator")
+    h = {"X-CSRF-Token": csrf_of(co)}
+    jid = co.post("/ui/jobs/create", json={"config_yaml": JOB_YAML}, headers=h).json()["redirect"].split("/")[-1]
+    page = co.get(f"/jobs/{jid}")
+    assert page.status_code == 200 and "Мягкая пауза" in page.text and "Остановить" in page.text
+    for action, state in (("start", "running"), ("pause", "paused"), ("resume", "running"), ("stop", "stopped")):
+        r = co.post(f"/ui/jobs/{jid}/{action}", headers=h)
+        assert r.status_code == 200 and state in r.json()["message"], (action, r.text)
+    assert co.post(f"/ui/jobs/{jid}/pause", headers=h).status_code == 409              # недопустимый переход -> понятная ошибка
+    r = co.post(f"/ui/jobs/{jid}/live", json={"threads": {"w1": 7}, "global_rate_limit_rps": 9}, headers=h)
+    assert r.status_code == 200
+    with Session(engine) as s:
+        assert s.query(m.Worker).filter_by(name="w1").one().desired["threads"] == 7
+
+
+def test_add_server_requires_admin(lc_app):
+    co, _ = login_form(lc_app, "operator")
+    ca, _ = login_form(lc_app, "administrator")
+    jid = co.post("/ui/jobs/create", json={"config_yaml": JOB_YAML}, headers={"X-CSRF-Token": csrf_of(co)}).json()["redirect"].split("/")[-1]
+    new = {"name": "w9", "host": "h9", "ssh_key": "/k", "storage_path": "/d", "threads": 2}
+    assert co.post(f"/ui/jobs/{jid}/servers", json=new, headers={"X-CSRF-Token": csrf_of(co)}).status_code == 403
+    r = ca.post(f"/ui/jobs/{jid}/servers", json=new, headers={"X-CSRF-Token": csrf_of(ca)})
+    assert r.status_code == 200 and r.json()["enrollment_token"]
+    page = ca.get(f"/jobs/{jid}").text
+    assert "w9" in page and "Добавить сервер" in page
+
+
+def seed_dashboard(engine, open_range=False):
+    with Session(engine) as s:
+        from lc_coordinator.config import JobConfig
+        from lc_coordinator.services import jobs as jobsvc
+        yaml = ENV_YAML if not open_range else ENV_YAML.replace("{from: 0, to: 999}", "{from: 0}")
+        job, _ = jobsvc.create_job(s, JobConfig.load_yaml(yaml), user=None)
+        jobsvc.start(s, job.id)
+        w1 = s.query(m.Worker).filter_by(name="w1").one()
+        w1.status, w1.last_heartbeat_at = "online", datetime.now(timezone.utc)
+        w1.agent_version = "1.0.0"
+        w1.resources = {"cpu_percent": 41.5, "load1": 1.25, "ram_total": 8 * GB, "ram_used": 3 * GB, "ram_pct": 37.5,
+                        "disk_total": 500 * GB, "disk_free": 120 * GB, "net_in_bps": 2e6, "net_out_bps": 1e5,
+                        "disk_read_bps": 5e6, "disk_write_bps": 9e6, "agent_uptime_s": 3725, "active_checks": 5,
+                        "active_downloads": [{"item_id": 40, "title": XSS, "bytes_done": 500, "bytes_total": 1000, "speed_bps": 2048}],
+                        "metrics": {"ids_per_s": 12.5, "download_bps": 2048, "final_errors": 3, "retries": 7,
+                                    "http_status": {"200": 10, "404": 90}}}
+        s.add(m.RangeChunk(job_id=job.id, range_start=0, range_end=99, next_id=40, status="leased", leased_by=w1.id,
+                           lease_expires_at=datetime.now(timezone.utc)))
+        ch = s.query(m.RangeChunk).one()
+        s.flush()
+        for i, st in enumerate(["completed", "not_found", "failed", "skipped", "found"]):
+            it = m.Item(job_id=job.id, external_id=i, status=st, chunk_id=ch.id, worker_id=w1.id)
+            s.add(it)
+            s.flush()
+            if st in ("completed", "found"):
+                s.add(m.MediaMetadata(item_id=it.id, title=XSS if st == "found" else "ok", size=10))
+        s.add(m.WorkerMetric(worker_id=w1.id, cpu_percent=40.0, ids_per_s=12.5, download_bps=2048))
+        s.add(m.WorkerMetric(worker_id=w1.id, cpu_percent=45.0, ids_per_s=14.0, download_bps=1024))
+        s.add(m.Event(op="job.test", job_id=job.id, level="ERROR", component="agent", message=XSS, error_code="parse_error"))
+        s.commit()
+        return job.id, w1.id
+
+
+def test_dashboard_fragment_contains_all_required_metrics(lc_app, engine):
+    jid, _ = seed_dashboard(engine)
+    c, _ = login_form(lc_app, "viewer")
+    html = c.get(f"/ui/f/dashboard?job={jid}").text
+    for label in ("Глобальный прогресс", "Обработано идентификаторов", "Найдено материалов", "Загружено файлов", "Ошибок",
+                  "Скорость обработки", "Скорость загрузки", "Объём загруженного", "Оставшееся время",
+                  "Активные серверы", "Активные потоки", "диапазон: [0, 999]"):
+        assert label in html, label
+    assert 'data-eta="indeterminate"' not in html                                       # конечный диапазон: ETA считается
+    assert "<progress" in html and "w1" in html
+
+
+def test_infinite_range_shows_indeterminate_eta(lc_app, engine):
+    jid, _ = seed_dashboard(engine, open_range=True)
+    c, _ = login_form(lc_app, "viewer")
+    html = c.get(f"/ui/f/dashboard?job={jid}").text
+    assert 'data-eta="indeterminate"' in html and "неопределённо" in html               # раздел 11.1
+    assert "диапазон: [0, ∞)" in html
+
+
+def test_workers_fragment_shows_everything_from_section_11_2(lc_app, engine):
+    jid, _ = seed_dashboard(engine)
+    c, _ = login_form(lc_app, "viewer")
+    html = c.get("/ui/f/workers").text
+    for label in ("w1", "online", "1.0.0", "Heartbeat", "Текущий блок", "0–99", "Потоки", "Активные проверки",
+                  "Активные загрузки", "Скорость загрузки", "CPU / load", "41.5", "RAM", "3.0 ГБ из 8.0 ГБ", "Диск",
+                  "120.0 ГБ из 500.0 ГБ", "Сеть", "Диск I/O", "Ошибки", "Время работы", "1ч 2м 5с"):
+        assert label in html, label
+    assert "#40" in html and "50.0" in html                                             # прогресс файла 500/1000
+
+
+def test_untrusted_text_is_escaped_everywhere(lc_app, engine):
+    jid, wid = seed_dashboard(engine)
+    c, _ = login_form(lc_app, "administrator")
+    pages = [c.get("/ui/f/workers").text, c.get(f"/ui/f/worker/{wid}").text, c.get(f"/items?job={jid}").text,
+             c.get(f"/logs?job={jid}").text, c.get(f"/jobs/{jid}").text, c.get("/audit").text]
+    for html in pages:
+        assert XSS not in html                                                          # XSS: <script> не попадает в разметку
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in pages[2] and "&lt;script&gt;" in pages[3]
+
+
+def test_worker_detail_has_history_sparklines(lc_app, engine):
+    jid, wid = seed_dashboard(engine)
+    c, _ = login_form(lc_app, "viewer")
+    html = c.get(f"/ui/f/worker/{wid}").text
+    assert "<polyline" in html and "Динамика за 15 минут" in html and "404: 90" in html
+    assert c.get(f"/workers/{wid}").status_code == 200
+    assert c.get("/workers/00000000-0000-0000-0000-000000000000").status_code == 404
+
+
+def test_items_page_filters_and_export_links(lc_app, engine):
+    jid, _ = seed_dashboard(engine)
+    c, _ = login_form(lc_app, "viewer")
+    html = c.get(f"/items?job={jid}&status=completed,failed&worker=w1").text
+    assert "Найдено: <strong>2</strong>" in html
+    assert f"/api/jobs/{jid}/items?format=csv" in html and "status=completed,failed" in html
+    assert "неизвестный статус" in c.get(f"/items?job={jid}&status=bogus").text
+
+
+def test_logs_page_filters(lc_app, engine):
+    jid, _ = seed_dashboard(engine)
+    c, _ = login_form(lc_app, "viewer")
+    assert "job.test" in c.get(f"/logs?job={jid}&level=ERROR").text
+    assert "job.test" not in c.get(f"/logs?job={jid}&level=INFO&q=zzz").text
+    assert "job.test" in c.get(f"/logs?job={jid}&status=parse_error").text
+    assert "job.test" in c.get(f"/logs?item=&since=2020-01-01T00:00&until=2100-01-01T00:00").text
+
+
+def test_audit_page_shows_user_actions(lc_app, engine):
+    co, _ = login_form(lc_app, "operator")
+    co.post("/ui/jobs/create", json={"config_yaml": JOB_YAML}, headers={"X-CSRF-Token": csrf_of(co)})
+    ca, _ = login_form(lc_app, "administrator")
+    html = ca.get("/audit?actor=operator").text
+    assert "job.create" in html and "operator" in html
+
+
+def test_html_forms_with_empty_fields_do_not_fail(lc_app, engine):
+    """Браузер отправляет пустые поля GET-форм как `name=`: это «не задано», а не ошибка."""
+    jid, _ = seed_dashboard(engine)
+    c, _ = login_form(lc_app, "administrator")
+    assert c.get(f"/items?job={jid}&status=&worker=&from_id=&to_id=&q=").status_code == 200
+    assert c.get("/logs?job=&worker=&item=&level=&status=&q=&since=&until=").status_code == 200
+    assert c.get("/?job=").status_code == 200 and c.get("/ui/f/workers?job=").status_code == 200
+    assert c.get("/logs?item=abc").status_code == 422 and c.get("/logs?worker=zzz").status_code == 422

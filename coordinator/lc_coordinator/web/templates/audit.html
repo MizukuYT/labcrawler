@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Аудит · LabCrawler{% endblock %}
+{% block content %}
+<h1>Журнал аудита</h1>
+<form method="get" action="/audit" class="inline card">
+  <div><label for="aa">Кто</label><input id="aa" name="actor" value="{{ f.actor }}"></div>
+  <div><label for="ac">Действие содержит</label><input id="ac" name="action" value="{{ f.action }}" placeholder="job.stop"></div>
+  <div><button class="primary" type="submit">Найти</button></div>
+</form>
+<div class="scroll"><table>
+  <thead><tr><th>Время</th><th>Кто</th><th>Действие</th><th>Объект</th><th>IP</th><th>Детали</th></tr></thead>
+  <tbody>
+  {% for a in rows %}
+    <tr><td>{{ a.ts | dt_h }}</td><td>{{ a.actor }}</td><td class="mono">{{ a.action }}</td>
+      <td>{{ a.target_type or '' }} {{ a.target_id or '' }}</td><td>{{ a.ip or '' }}</td>
+      <td class="mono">{{ a.details if a.details else '' }}</td></tr>
+  {% else %}<tr><td colspan="6" class="muted">записей нет</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+{% endblock %}

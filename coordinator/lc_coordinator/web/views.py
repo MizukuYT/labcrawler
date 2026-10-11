@@ -1,0 +1,438 @@
+"""Веб-интерфейс координатора (раздел 11): серверные страницы + фрагменты, обновляемые раз в 3 с."""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, ValidationError
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from lc_common.states import ItemStatus, JobState
+from lc_coordinator import models as m
+from lc_coordinator.config import JobConfig, ServerCfg
+from lc_coordinator.db import get_session
+from lc_coordinator.security import (
+    CSRF_HEADER, SESSION_COOKIE, CurrentUser, Role, current_user_optional, user_role, verify_password,
+)
+from lc_coordinator.services import jobs as svc
+from lc_coordinator.services import viewmodels as vm
+from lc_coordinator.services.audit import audit
+
+BASE = Path(__file__).parent
+templates = Jinja2Templates(directory=str(BASE / "templates"))
+router = APIRouter(include_in_schema=False)
+
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws: wss:; "
+       "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+
+
+# ----------------------------------------------------------------- фильтры форматирования
+
+def bytes_h(v: Any) -> str:
+    if v is None:
+        return "—"
+    v = float(v)
+    for unit in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
+        if abs(v) < 1024 or unit == "ТБ":
+            return f"{v:.0f} {unit}" if unit == "Б" else f"{v:.1f} {unit}"
+        v /= 1024
+    return "—"
+
+
+def rate_h(v: Any) -> str:
+    return "—" if v is None else bytes_h(v) + "/с"
+
+
+def dur_h(sec: Any) -> str:
+    if sec is None:
+        return "—"
+    sec = int(sec)
+    d, r = divmod(sec, 86400)
+    h, r = divmod(r, 3600)
+    mi, s = divmod(r, 60)
+    return (f"{d}д " if d else "") + (f"{h}ч " if h or d else "") + (f"{mi}м " if mi or h or d else "") + f"{s}с"
+
+
+def ago_h(sec: Any) -> str:
+    return "—" if sec is None else (f"{int(sec)} с назад" if sec < 120 else dur_h(sec) + " назад")
+
+
+def num_h(v: Any, nd: int = 0) -> str:
+    if v is None:
+        return "—"
+    return f"{v:,.{nd}f}".replace(",", " ")
+
+
+def dt_h(v: Any) -> str:
+    return "—" if not v else v.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+for _n, _f in dict(bytes_h=bytes_h, rate_h=rate_h, dur_h=dur_h, ago_h=ago_h, num_h=num_h, dt_h=dt_h).items():
+    templates.env.filters[_n] = _f
+
+
+
+# ----------------------------------------------------------------- разбор параметров форм (пустое поле = не задано)
+
+def opt_int(v: str | None, name: str) -> int | None:
+    if v is None or v.strip() == "":
+        return None
+    try:
+        return int(v)
+    except ValueError:
+        raise HTTPException(422, f"параметр {name} должен быть целым числом") from None
+
+
+def opt_uuid(v: str | None, name: str) -> uuid.UUID | None:
+    if v is None or v.strip() == "":
+        return None
+    try:
+        return uuid.UUID(v)
+    except ValueError:
+        raise HTTPException(422, f"параметр {name} должен быть UUID") from None
+
+
+def opt_dt(v: str | None, name: str) -> datetime | None:
+    if v is None or v.strip() == "":
+        return None
+    try:
+        d = datetime.fromisoformat(v)
+    except ValueError:
+        raise HTTPException(422, f"параметр {name}: неверная дата/время") from None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+# ----------------------------------------------------------------- авторизация страниц
+
+class LoginRedirect(Exception):
+    pass
+
+
+def web_user(user: CurrentUser | None = Depends(current_user_optional)) -> CurrentUser:
+    if user is None:
+        raise LoginRedirect()
+    return user
+
+
+def need(min_role: Role):
+    def dep(user: CurrentUser = Depends(web_user)) -> CurrentUser:
+        if user.role < min_role:
+            raise HTTPException(403, f"нужна роль {min_role.name}")
+        return user
+    return dep
+
+
+def render(request: Request, name: str, user: CurrentUser | None, **ctx) -> HTMLResponse:
+    st = request.app.state
+    data = st.sessions.read(request.cookies.get(SESSION_COOKIE)) or {}
+    resp = templates.TemplateResponse(request, name, {"user": user, "csrf": data.get("csrf", ""), "Role": Role,
+                                                      "now": datetime.now(timezone.utc), **ctx})
+    resp.headers["Content-Security-Policy"] = CSP
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Referrer-Policy"] = "same-origin"
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+def pick_job(s: Session, job_id: int | None) -> m.Job | None:
+    if job_id is not None:
+        return s.get(m.Job, job_id)
+    running = s.scalars(select(m.Job).where(m.Job.state.in_(("running", "pausing", "paused", "stopping")))
+                        .order_by(m.Job.id.desc())).first()
+    return running or s.scalars(select(m.Job).order_by(m.Job.id.desc())).first()
+
+
+def jobs_list(s: Session) -> list[m.Job]:
+    return list(s.scalars(select(m.Job).order_by(m.Job.id.desc()).limit(50)))
+
+
+# ----------------------------------------------------------------- вход / выход
+
+@router.get("/login", response_class=HTMLResponse)
+def login_page(request: Request, error: str | None = None):
+    return render(request, "login.html", None, error=error)
+
+
+@router.post("/login")
+def login_submit(request: Request, username: str = Form(...), password: str = Form(...),
+                 s: Session = Depends(get_session)):
+    st = request.app.state
+    ip = request.client.host if request.client else "unknown"
+    if st.login_limiter.blocked(ip):
+        resp = render(request, "login.html", None, error="Слишком много попыток входа, повторите через минуту")
+        resp.status_code = 429
+        resp.headers["Retry-After"] = "60"
+        return resp
+    u = s.scalars(select(m.User).where(m.User.username == username)).first()
+    ok = bool(u and u.is_active and verify_password(password, u.password_hash))
+    role = user_role(s, u.id) if ok and u else None
+    if not ok or role is None:
+        st.login_limiter.fail(ip)
+        audit(s, user=None, actor=username[:64], action="login_failed", ip=ip)
+        s.commit()
+        return RedirectResponse("/login?error=1", status_code=303)
+    st.login_limiter.reset(ip)
+    cookie, _ = st.sessions.issue(u.id)
+    audit(s, user=u, action="login", ip=ip)
+    resp = RedirectResponse("/", status_code=303)
+    resp.set_cookie(SESSION_COOKIE, cookie, httponly=True, secure=st.settings.secure_cookies, samesite="strict",
+                    max_age=st.settings.session_ttl_s, path="/")
+    return resp
+
+
+@router.post("/logout")
+def logout(request: Request, user: CurrentUser = Depends(web_user), s: Session = Depends(get_session)):
+    audit(s, user=user, action="logout", ip=request.client.host if request.client else None)
+    resp = JSONResponse({"ok": True, "redirect": "/login"})
+    resp.delete_cookie(SESSION_COOKIE, path="/")
+    return resp
+
+
+# ----------------------------------------------------------------- панель
+
+@router.get("/", response_class=HTMLResponse)
+def dashboard(request: Request, job: str | None = None, user: CurrentUser = Depends(web_user),
+              s: Session = Depends(get_session)):
+    j = pick_job(s, opt_int(job, "job"))
+    return render(request, "dashboard.html", user, job=j, jobs=jobs_list(s), page="dashboard")
+
+
+@router.get("/ui/f/dashboard", response_class=HTMLResponse)
+def f_dashboard(request: Request, job: str | None = None, user: CurrentUser = Depends(web_user),
+                s: Session = Depends(get_session)):
+    j = pick_job(s, opt_int(job, "job"))
+    if j is None:
+        return render(request, "f_empty.html", user, text="Заданий пока нет. Создайте первое на странице «Задания».")
+    return render(request, "f_dashboard.html", user, d=vm.dashboard_vm(s, j))
+
+
+# ----------------------------------------------------------------- серверы
+
+@router.get("/workers", response_class=HTMLResponse)
+def workers_page(request: Request, user: CurrentUser = Depends(web_user)):
+    return render(request, "workers.html", user, page="workers")
+
+
+@router.get("/ui/f/workers", response_class=HTMLResponse)
+def f_workers(request: Request, job: str | None = None, user: CurrentUser = Depends(web_user),
+              s: Session = Depends(get_session)):
+    return render(request, "f_workers.html", user, workers=vm.workers_vm(s, opt_int(job, "job")))
+
+
+@router.get("/workers/{worker_id}", response_class=HTMLResponse)
+def worker_page(request: Request, worker_id: uuid.UUID, user: CurrentUser = Depends(web_user),
+                s: Session = Depends(get_session)):
+    w = s.get(m.Worker, worker_id)
+    if not w:
+        raise HTTPException(404, "сервер не найден")
+    return render(request, "worker.html", user, w=w, page="workers")
+
+
+@router.get("/ui/f/worker/{worker_id}", response_class=HTMLResponse)
+def f_worker(request: Request, worker_id: uuid.UUID, user: CurrentUser = Depends(web_user),
+             s: Session = Depends(get_session)):
+    w = s.get(m.Worker, worker_id)
+    if not w:
+        raise HTTPException(404, "сервер не найден")
+    now = vm.db_now(s)
+    return render(request, "f_worker.html", user, v=vm.worker_vm(s, w, now), hist=vm.worker_history(s, w.id))
+
+
+# ----------------------------------------------------------------- задания
+
+@router.get("/jobs", response_class=HTMLResponse)
+def jobs_page(request: Request, user: CurrentUser = Depends(web_user), s: Session = Depends(get_session)):
+    rows = [svc.job_out(s, j, with_stats=False) for j in jobs_list(s)]
+    return render(request, "jobs.html", user, jobs=rows, page="jobs", example=EXAMPLE_YAML)
+
+
+@router.get("/jobs/{job_id}", response_class=HTMLResponse)
+def job_page(request: Request, job_id: int, user: CurrentUser = Depends(web_user), s: Session = Depends(get_session)):
+    j = s.get(m.Job, job_id)
+    if not j:
+        raise HTTPException(404, "задание не найдено")
+    links = s.execute(select(m.JobWorker, m.Worker).join(m.Worker, m.Worker.id == m.JobWorker.worker_id)
+                      .where(m.JobWorker.job_id == job_id).order_by(m.Worker.name)).all()
+    history = svc.list_events(s, job_id, limit=40)
+    history = [e for e in history if (e.op or "").startswith(("job.", "server.", "coordinator", "alert."))][:25]
+    jc = j.config.get("job", {})
+    return render(request, "job.html", user, j=j, links=links, history=history, jc=jc, page="jobs",
+                  out=svc.job_out(s, j), states=JobState)
+
+
+EXAMPLE_YAML = """job:
+  range: {from: 0, to: 500000}      # или "[A,B]", "A", "[A,]", пусто
+  threads: 8                         # глобально; на сервере можно задать индивидуально
+  request_timeout_seconds: 20
+  max_retries: 4
+  global_rate_limit_rps: 2
+  stop_on_consecutive_missing: null
+servers:
+  - name: worker-01
+    host: 192.168.10.11
+    ssh_port: 22
+    ssh_user: downloader
+    ssh_key: /run/secrets/worker-01-key
+    threads: 8
+    storage_path: /data/videos
+    min_free_space_gb: 20
+"""
+
+
+# ----------------------------------------------------------------- действия (JSON)
+
+def _ip(request: Request) -> str | None:
+    return request.client.host if request.client else None
+
+
+def _ok(message: str = "Готово", **extra) -> JSONResponse:
+    return JSONResponse({"ok": True, "message": message, **extra})
+
+
+def _err(message: str, status: int = 400) -> JSONResponse:
+    return JSONResponse({"ok": False, "message": message}, status_code=status)
+
+
+class CreateReq(BaseModel):
+    name: str = ""
+    config_yaml: str
+
+
+@router.post("/ui/jobs/create")
+def ui_create(req: CreateReq, request: Request, user: CurrentUser = Depends(need(Role.operator)),
+              s: Session = Depends(get_session)):
+    try:
+        cfg = JobConfig.load_yaml(req.config_yaml)
+    except ValidationError as e:
+        return _err("; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors()), 422)
+    except Exception as e:  # noqa: BLE001 — ошибки YAML
+        return _err(f"некорректный YAML: {e.__class__.__name__}", 422)
+    job, tokens = svc.create_job(s, cfg, user, req.name, _ip(request))
+    s.commit()
+    return _ok("Задание создано", redirect=f"/jobs/{job.id}", enrollment_tokens=tokens)
+
+
+class LiveReq(BaseModel):
+    threads: dict[str, int] | None = None
+    threads_global: int | None = None
+    global_rate_limit_rps: float | None = None
+    download_rate_limit_rps: float | None = None
+    worker_rate_limits: dict[str, float | None] | None = None
+
+
+@router.post("/ui/jobs/{job_id}/live")
+def ui_live(job_id: int, req: LiveReq, request: Request, user: CurrentUser = Depends(need(Role.operator)),
+            s: Session = Depends(get_session)):
+    try:
+        svc.update_live(s, job_id, user, _ip(request), **req.model_dump(exclude_none=True))
+        s.commit()
+        return _ok("Параметры применены без остановки задания", reload=True)
+    except svc.JobError as e:
+        s.rollback()
+        return _err(str(e), e.status)
+
+
+@router.post("/ui/jobs/{job_id}/servers")
+def ui_add_server(job_id: int, sc: ServerCfg, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
+                  s: Session = Depends(get_session)):
+    try:
+        w, tok = svc.add_server(s, job_id, sc, user, _ip(request))
+        s.commit()
+        return _ok("Сервер добавлен", enrollment_token=tok, reload=False)
+    except (svc.JobError, ValueError) as e:
+        s.rollback()
+        return _err(str(e), getattr(e, "status", 422))
+
+
+class EnabledReq(BaseModel):
+    enabled: bool
+
+
+@router.post("/ui/jobs/{job_id}/servers/{name}/enabled")
+def ui_server_enabled(job_id: int, name: str, req: EnabledReq, request: Request,
+                      user: CurrentUser = Depends(need(Role.operator)), s: Session = Depends(get_session)):
+    try:
+        svc.set_server_enabled(s, job_id, name, req.enabled, user, _ip(request))
+        s.commit()
+        return _ok("Сервер включён" if req.enabled else "Сервер отключён", reload=True)
+    except svc.JobError as e:
+        s.rollback()
+        return _err(str(e), e.status)
+
+
+# универсальный маршрут — строго после специфичных (live, servers), иначе перехватит их
+@router.post("/ui/jobs/{job_id}/{action}")
+def ui_action(job_id: int, action: str, request: Request, user: CurrentUser = Depends(need(Role.operator)),
+              s: Session = Depends(get_session)):
+    if action not in ("start", "pause", "resume", "stop", "restart", "retry-failed"):
+        raise HTTPException(404)
+    try:
+        if action == "retry-failed":
+            n = svc.retry_failed(s, job_id, user, _ip(request))
+            s.commit()
+            return _ok(f"Возвращено в обработку: {n}", reload=True)
+        job = getattr(svc, action)(s, job_id, user, _ip(request))
+        s.commit()
+        return _ok(f"Состояние: {job.state}", reload=True)
+    except svc.JobError as e:
+        s.rollback()
+        return _err(str(e), e.status)
+
+
+# ----------------------------------------------------------------- результаты, журналы, аудит
+
+@router.get("/items", response_class=HTMLResponse)
+def items_page(request: Request, job: str | None = None, status: str | None = None, worker: str | None = None,
+               from_id: str | None = None, to_id: str | None = None, q: str | None = None,
+               page_no: int = Query(1, ge=1), user: CurrentUser = Depends(web_user), s: Session = Depends(get_session)):
+    j = pick_job(s, opt_int(job, "job"))
+    f_id, t_id = opt_int(from_id, "from_id"), opt_int(to_id, "to_id")
+    rows, total, err = [], 0, None
+    per = 100
+    if j:
+        try:
+            rows, total = svc.list_items(s, j.id, status=status or None, worker=worker or None, from_id=f_id,
+                                         to_id=t_id, q=q or None, limit=per, offset=(page_no - 1) * per)
+        except svc.JobError as e:
+            err = str(e)
+    qs = "&".join(f"{k}={v}" for k, v in dict(status=status, worker=worker, from_id=f_id, to_id=t_id, q=q).items()
+                  if v not in (None, ""))
+    workers = [w.name for w in s.scalars(select(m.Worker).order_by(m.Worker.name))]
+    return render(request, "items.html", user, job=j, jobs=jobs_list(s), rows=rows, total=total, page_no=page_no,
+                  per=per, err=err, qs=qs, workers=workers, statuses=[e.value for e in ItemStatus], page="items",
+                  f=dict(status=status or "", worker=worker or "", from_id=f_id, to_id=t_id, q=q or ""))
+
+
+@router.get("/logs", response_class=HTMLResponse)
+def logs_page(request: Request, job: str | None = None, worker: str | None = None, item: str | None = None,
+              level: str | None = None, q: str | None = None, status: str | None = None,
+              since: str | None = None, until: str | None = None, user: CurrentUser = Depends(web_user),
+              s: Session = Depends(get_session)):
+    jid, wid, iid = opt_int(job, "job"), opt_uuid(worker, "worker"), opt_int(item, "item")
+    d_since, d_until = opt_dt(since, "since"), opt_dt(until, "until")
+    rows = svc.list_events(s, jid, level=level or None, worker_id=wid, item_id=iid, q=q or None,
+                           status=status or None, since=d_since, until=d_until, limit=300)
+    names = {w.id: w.name for w in s.scalars(select(m.Worker))}
+    return render(request, "logs.html", user, rows=rows, names=names, jobs=jobs_list(s), page="logs",
+                  workers=list(names.items()),
+                  f=dict(job=jid, worker=str(wid) if wid else "", item=iid, level=level or "", q=q or "",
+                         status=status or "", since=d_since.isoformat() if d_since else "",
+                         until=d_until.isoformat() if d_until else ""))
+
+
+@router.get("/audit", response_class=HTMLResponse)
+def audit_page(request: Request, actor: str | None = None, action: str | None = None,
+               user: CurrentUser = Depends(need(Role.administrator)), s: Session = Depends(get_session)):
+    q = select(m.AuditLog)
+    if actor:
+        q = q.where(m.AuditLog.actor == actor)
+    if action:
+        q = q.where(m.AuditLog.action.ilike(f"%{action}%"))
+    rows = s.scalars(q.order_by(m.AuditLog.id.desc()).limit(300)).all()
+    return render(request, "audit.html", user, rows=rows, page="audit", f=dict(actor=actor or "", action=action or ""))

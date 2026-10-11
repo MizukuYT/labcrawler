@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Результаты · LabCrawler{% endblock %}
+{% block content %}
+<h1>Результаты</h1>
+<form method="get" action="/items" class="inline card">
+  <div><label for="fj">Задание</label>
+    <select id="fj" name="job">{% for j in jobs %}<option value="{{ j.id }}" {% if job and j.id == job.id %}selected{% endif %}>#{{ j.id }} {{ j.name }}</option>{% endfor %}</select></div>
+  <div><label for="fs">Статусы (через запятую)</label>
+    <input id="fs" name="status" list="stl" value="{{ f.status }}" placeholder="completed,failed"><datalist id="stl">{% for s in statuses %}<option value="{{ s }}">{% endfor %}</datalist></div>
+  <div><label for="fw">Сервер</label>
+    <select id="fw" name="worker"><option value="">все</option>{% for w in workers %}<option value="{{ w }}" {% if f.worker == w %}selected{% endif %}>{{ w }}</option>{% endfor %}</select></div>
+  <div><label for="ff">ID от</label><input id="ff" name="from_id" type="number" min="0" value="{{ f.from_id if f.from_id is not none else '' }}"></div>
+  <div><label for="ft">ID до</label><input id="ft" name="to_id" type="number" min="0" value="{{ f.to_id if f.to_id is not none else '' }}"></div>
+  <div><label for="fq">Название содержит</label><input id="fq" name="q" value="{{ f.q }}"></div>
+  <div><button class="primary" type="submit">Применить</button></div>
+</form>
+{% if err %}<p class="alert">{{ err }}</p>{% endif %}
+{% if job %}
+<div class="row">
+  <span>Найдено: <strong>{{ total | num_h }}</strong></span>
+  <a href="/api/jobs/{{ job.id }}/items?format=csv&limit=10000{% if qs %}&{{ qs }}{% endif %}">Экспорт CSV</a>
+  <a href="/api/jobs/{{ job.id }}/items?format=json&limit=10000{% if qs %}&{{ qs }}{% endif %}">Экспорт JSON</a>
+</div>
+{% endif %}
+<div class="scroll"><table>
+  <thead><tr><th class="num">ID</th><th>Статус</th><th>Причина</th><th class="num">HTTP</th><th>Название</th><th class="num">Размер</th><th>Сервер</th><th>Путь</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr><td class="num">{{ r.id }}</td><td><span class="badge {{ r.status }}">{{ r.status }}</span></td>
+      <td class="mono">{{ r.reason_code or '' }}</td><td class="num">{{ r.http_status or '' }}</td>
+      <td>{{ r.title or '' }}</td><td class="num">{{ r.size | bytes_h if r.size is not none else '' }}</td>
+      <td>{{ r.worker or '' }}</td><td class="mono">{{ r.local_path or '' }}</td></tr>
+  {% else %}<tr><td colspan="8" class="muted">ничего не найдено</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+<div class="pager">
+  {% if page_no > 1 %}<a href="/items?job={{ job.id }}&page_no={{ page_no - 1 }}{% if qs %}&{{ qs }}{% endif %}">← назад</a>{% endif %}
+  <span class="muted">стр. {{ page_no }}</span>
+  {% if total > page_no * per %}<a href="/items?job={{ job.id }}&page_no={{ page_no + 1 }}{% if qs %}&{{ qs }}{% endif %}">вперёд →</a>{% endif %}
+</div>
+{% endblock %}
