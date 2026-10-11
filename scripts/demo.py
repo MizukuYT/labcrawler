@@ -80,7 +80,13 @@ class Demo:
         return self.c.get(f"/api/jobs/{self.job}").json()
 
     def items(self, **p) -> list[dict]:
-        return self.c.get(f"/api/jobs/{self.job}/items", params={"limit": 10000, **p}).json()["items"]
+        """Все элементы (API отдаёт не более 10 000 за запрос — читаем постранично)."""
+        out: list[dict] = []
+        while True:
+            page = self.c.get(f"/api/jobs/{self.job}/items", params={"limit": 10000, "offset": len(out), **p}).json()
+            out += page["items"]
+            if not page["items"] or len(out) >= page["total"]:
+                return out
 
     def count_by_worker(self) -> dict[str, int]:
         return {n: self.c.get(f"/api/jobs/{self.job}/items", params={"worker": n, "limit": 1}).json()["total"]
@@ -102,6 +108,8 @@ class Demo:
     # ------------------------------------------------------------ шаги
     def s01(self):
         if not self.a.no_up:
+            # чистый старт: тома агентов от прошлых прогонов содержат файлы с другим распределением ID
+            sh(*COMPOSE, "down", "-v", check=False, timeout=300)
             sh(*COMPOSE, "up", "-d", "--build", timeout=1500)
         self.login()
         wait(lambda: self.c.get("/api/health").json()["status"] == "ok", 180)
@@ -120,8 +128,8 @@ class Demo:
         servers = "".join(
             f"  - {{name: agent-{i}, host: agent-{i}, ssh_port: 22, ssh_user: downloader, ssh_key: /run/secrets/worker-key, "
             f"threads: {t}, min_free_space_gb: 1, storage_path: /data/videos}}\n" for i, t in ((1, 4), (2, 8), (3, 16)))
-        yaml = (f"job:\n  range: {{from: 0, to: {self.a.ids}}}\n  chunk_size: 100\n  lease_seconds: 15\n"
-                f"  global_rate_limit_rps: 300\n  url_template: \"http://mock:9000/{{id}}\"\n  allowed_hosts: [mock]\n"
+        yaml = (f"job:\n  range: {{from: 0, to: {self.a.ids}}}\n  chunk_size: 500\n  lease_seconds: 15\n"
+                f"  global_rate_limit_rps: 120\n  url_template: \"http://mock:9000/{{id}}\"\n  allowed_hosts: [mock]\n"
                 f"servers:\n{servers}")
         r = self.post("/api/jobs", json={"name": "demo-scenario", "config_yaml": yaml})
         r.raise_for_status()
@@ -140,27 +148,32 @@ class Demo:
     def s05(self):
         wait(lambda: self.job_json()["stats"]["downloaded"] >= 10, 240)
         st = self.job_json()["stats"]
-        files = sum(int(sh(*COMPOSE, "exec", "-T", f"agent-{n}", "sh", "-c", "find /data/videos -name video.mp4 | wc -l").strip()) for n in (1, 2, 3))
-        assert st["found"] > 0 and files > 0 and st["by_status"].get("skipped", 0) > 0
-        return f"найдено {st['found']}, загружено {st['downloaded']} ({st['bytes_downloaded'] // 1024 // 1024} МБ), файлов на дисках {files}"
+        done = self.items(status="completed")[:3]
+        on_disk = 0
+        for it in done:
+            for k in (1, 2, 3):
+                on_disk += sh(*COMPOSE, "exec", "-T", f"agent-{k}", "sh", "-c", f"test -f {it['local_path']} && echo 1 || echo 0").strip() == "1"
+        assert st["found"] > 0 and on_disk == len(done) > 0 and st["by_status"].get("skipped", 0) > 0
+        return f"найдено {st['found']}, загружено {st['downloaded']} ({st['bytes_downloaded'] // 1024 // 1024} МБ); файлы выборки на дисках: {on_disk}/{len(done)}"
 
     def s06(self):
-        self.refresh_workers()
+        # убиваем агента, только когда он реально держит блок
+        held = wait(lambda: [c["id"] for c in self.refresh_workers()["agent-2"]["current_chunks"]], 120, 0.5)
+        self.held = set(held)
         self.t_kill = time.monotonic()
-        self.kill_events_before = len(self.c.get(f"/api/jobs/{self.job}/events", params={"limit": 2000}).json())
         sh(*COMPOSE, "kill", "agent-2")
-        wait(lambda: self.refresh_workers()["agent-2"]["status"] in ("offline",) or self.refresh_workers()["agent-2"]["heartbeat_age_s"] > 12, 60)
-        return "agent-2 принудительно остановлен (kill) посреди выполнения"
+        wait(lambda: self.refresh_workers()["agent-2"]["heartbeat_age_s"] > 10, 60, 1)
+        return f"agent-2 принудительно остановлен (kill), держал блоки {sorted(self.held)}"
 
     def s07(self):
         def handed():
             ev = self.c.get(f"/api/jobs/{self.job}/events", params={"limit": 2000}).json()
-            return [e for e in ev if e["op"] in ("lease.reaped", "lease.expired")]
-        ev = wait(handed, 90)
+            return [e for e in ev if e["op"] in ("lease.reaped", "lease.expired") and e["chunk_id"] in self.held]
+        ev = wait(handed, 90, 1)
         dt = time.monotonic() - self.t_kill
         before = self.job_json()["stats"]["processed"]
         wait(lambda: self.job_json()["stats"]["processed"] > before + 100, 90)
-        return f"через {dt:.0f} с аренда блока истекла ({ev[0]['op']}), блок передан другим серверам; задание продолжается"
+        return f"через {dt:.0f} с аренда блока {ev[0]['chunk_id']} истекла ({ev[0]['op']}), блок передан другим серверам; задание продолжается"
 
     def s08(self):
         sh(*COMPOSE, "start", "agent-2")
@@ -209,6 +222,14 @@ class Demo:
 
     def s13(self):
         wait(lambda: self.job_json()["state"] == "completed", 1500, 5)
+        for _ in range(4):   # после 429 и нехватки места остались ошибочные элементы: «Повторить ошибочные»
+            bad = self.job_json()["stats"]["by_status"]
+            if not any(bad.get(k, 0) for k in ("failed", "retry_wait", "rate_limited", "cancelled")):
+                break
+            n_retry = self.post(f"/api/jobs/{self.job}/retry-failed").json()["requeued"]
+            print(f"     повтор ошибочных: возвращено {n_retry}", flush=True)
+            time.sleep(5)
+            wait(lambda: self.job_json()["state"] == "completed", 600, 5)
         items = self.items()
         n = self.a.ids + 1
         assert len(items) == n and len({i["id"] for i in items}) == n, "дубли/пропуски идентификаторов"
@@ -248,7 +269,7 @@ class Demo:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-up", action="store_true")
-    ap.add_argument("--ids", type=int, default=6000)
+    ap.add_argument("--ids", type=int, default=30000)
     a = ap.parse_args()
     d = Demo(a)
     steps = [

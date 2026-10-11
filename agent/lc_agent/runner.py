@@ -23,7 +23,7 @@ from lc_agent.checker import CheckCfg, CheckOutcome, DownloadPlan, check_id
 from lc_agent.client import AuthError, CoordinatorClient, CoordinatorError, StaleLeaseError, Unavailable
 from lc_agent.config import AgentConfig
 from lc_agent import downloader as _dl
-from lc_agent.downloader import Cancelled, DiskLow, DownloadError, download, write_metadata
+from lc_agent.downloader import Cancelled, DiskLow, DownloadError, download, remove_item_dir, write_metadata
 from lc_agent.journal import Journal
 from lc_agent.ratelimit import DynamicLimiter, Limiters
 from lc_common.logging import get_logger
@@ -107,9 +107,10 @@ class ChunkCtx:
     @property
     def ids(self) -> list[int]:
         ch = self.chunk
+        skip = set(ch.done_ids or ())       # уже подтверждено прежним владельцем блока
         if ch.retry_ids:
-            return [i for i in ch.retry_ids if i >= ch.next_id]
-        return list(range(ch.next_id, ch.range_end + 1))
+            return [i for i in ch.retry_ids if i >= ch.next_id and i not in skip]
+        return [i for i in range(ch.next_id, ch.range_end + 1) if i not in skip]
 
 
 class AgentRunner:
@@ -162,7 +163,8 @@ class AgentRunner:
                        asyncio.create_task(self._lease_loop(), name="lease"),
                        asyncio.create_task(self._chunk_loop(), name="chunks"),
                        asyncio.create_task(self._flush_loop(), name="flush")]
-        self._resume_orphan_downloads()
+        # незавершённые загрузки из журнала продолжаются, когда блок с этим ID выдан снова (при eager-докачке файл мог
+        # бы появиться на сервере, пока тот же ID скачал другой — дубль)
 
     async def run(self) -> None:
         await self.start()
@@ -506,7 +508,7 @@ class AgentRunner:
                 req = ProgressReq(chunk_id=ctx.chunk.chunk_id, attempt=ctx.chunk.attempt, next_id=ctx.checkpoint,
                                   items=batch)
                 try:
-                    await self.client.progress(req)
+                    resp = await self.client.progress(req)
                 except StaleLeaseError:
                     self._mark_lost(ctx)
                     return
@@ -515,8 +517,18 @@ class AgentRunner:
                                      result="retry", error_code=type(e).__name__)
                     return
                 del ctx.outbox[:len(batch)]     # новые элементы дописываются только в конец
+                self._drop_duplicates(resp.get("duplicates") or [])
                 ctx.last_contact = time.monotonic()
                 sent_any = True
+
+    def _drop_duplicates(self, ids: list[int]) -> None:
+        """Координатор сообщил, что эти ID уже загружены другим сервером: удаляем свою лишнюю копию."""
+        for i in ids:
+            try:
+                n = remove_item_dir(self.storage, i)
+                self.log.warning("удалена дублирующая копия", op="dedupe", item_id=i, result="removed" if n else "absent")
+            except OSError as e:
+                self.log.error("не удалось удалить дубль", op="dedupe", item_id=i, error_code=type(e).__name__)
 
     async def _flush_loop(self) -> None:
         while not self.stopping:

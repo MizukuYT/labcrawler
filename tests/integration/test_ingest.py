@@ -145,6 +145,7 @@ def test_duplicate_download_on_other_server_is_ignored(env, engine):
         s.commit()
     r = progress(b, {"chunk_id": got.chunk_id, "attempt": got.attempt, "range_start": 0}, [done_item(1)], next_id=2)
     assert r.status_code == 200
+    assert r.json()["duplicates"] == [1]          # агент b удалит свою лишнюю копию
     with Session(engine) as s:
         it = s.query(m.Item).filter_by(external_id=1).one()
         assert it.worker_id == uuid.UUID(a.id)                                    # файл остаётся за первым

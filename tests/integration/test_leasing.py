@@ -238,3 +238,21 @@ def test_ids_limit_for_open_range(engine, setup):
             L.complete(s, c.chunk_id, ws["w1"], 1)
         s.commit()
         assert s.get(m.Job, jid).state == "completed"
+
+
+def test_relased_chunk_lists_confirmed_ids_so_they_are_not_reprocessed(engine, setup):
+    """Повторная выдача после отказа: подтверждённые ID сообщаются новому владельцу (иначе — дубль файла)."""
+    jid, ws = setup(chunk=100)
+    a = lease(engine, ws["w1"])
+    assert a.done_ids is None                                                   # первая выдача: нечего пропускать
+    with Session(engine) as s:
+        for ext, st in ((10, "completed"), (11, "not_found"), (12, "forbidden"), (13, "skipped"),
+                        (14, "failed"), (15, "retry_wait"), (16, "downloading")):
+            s.add(m.Item(job_id=jid, external_id=ext, status=st, chunk_id=a.chunk_id, worker_id=ws["w1"]))
+        L.checkpoint(s, a.chunk_id, ws["w1"], 1, 10)                             # контрольная точка отстала от результатов
+        s.commit()
+    with Session(engine) as s:
+        later = L.db_now(s) + timedelta(seconds=31)
+    b = lease(engine, ws["w2"], now=later)
+    assert b.chunk_id == a.chunk_id and b.attempt == 2 and b.next_id == 10
+    assert sorted(b.done_ids) == [10, 11, 12, 13]                               # failed/retry_wait/downloading — заново

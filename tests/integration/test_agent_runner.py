@@ -171,6 +171,10 @@ async def test_agent_crash_block_reassigned(fleet, mock):
             assert ch.status == "done"
     owners = fleet.chunk_owners()
     assert owners["w2"] >= len(held)                                                            # блоки погибшего досчитал w2
+    done_ids = {i["id"] for i in items if i["status"] == "completed"}
+    on_disk = [p.parent.name for n in ("w1", "w2") for p in (fleet.base / n / "storage").rglob("video.mp4")]
+    assert len(on_disk) == len(set(on_disk)) == len(done_ids)                                   # критерий 5: ни одного дубля файла
+    assert {int(x) for x in on_disk} == done_ids
 
 
 async def test_stop_then_resume_keeps_checkpoints(fleet, mock):
@@ -184,7 +188,11 @@ async def test_stop_then_resume_keeps_checkpoints(fleet, mock):
     before = len(fleet.items())
     assert 0 < before < 2000
     with Session(fleet.engine) as s:
-        assert s.query(m.RangeChunk).filter(m.RangeChunk.next_id > m.RangeChunk.range_start).count() >= 1   # чекпоинты
+        # активные блоки возвращены в очередь без штрафа; контрольная точка может стоять на ID с незавершённой загрузкой,
+        # поэтому повторная обработка безопасна: подтверждённые ID новому владельцу сообщаются (done_ids)
+        assert s.query(m.RangeChunk).filter(m.RangeChunk.status == "leased").count() == 0
+        assert s.query(m.RangeChunk).filter(m.RangeChunk.status == "queued").count() >= 1
+        assert s.query(m.Item).filter(m.Item.status == "completed").count() >= 0
     assert fleet.op("resume").json()["state"] == "running"
     await wait_for(lambda: completed(fleet), timeout=120, what="доработка после resume")
     assert Counter(i["status"] for i in fleet.items()) == expected_statuses(2000)

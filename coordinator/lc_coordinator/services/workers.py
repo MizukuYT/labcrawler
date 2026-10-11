@@ -122,7 +122,13 @@ def snapshot(s: Session, w: m.Worker) -> balancer.WorkerSnapshot:
     )
 
 
-def worker_out(w: m.Worker, now: datetime | None = None) -> dict:
+def current_chunks(s: Session, worker_id) -> list[dict]:
+    rows = s.execute(select(m.RangeChunk).where(m.RangeChunk.leased_by == worker_id, m.RangeChunk.status == "leased")).scalars()
+    return [{"id": c.id, "job_id": c.job_id, "range_start": c.range_start, "range_end": c.range_end,
+             "next_id": c.next_id, "attempt": c.attempt} for c in rows]
+
+
+def worker_out(w: m.Worker, now: datetime | None = None, chunks: list[dict] | None = None) -> dict:
     """Публичное представление: без хэшей токенов и без секретов."""
     res = w.resources or {}
     hb_age = None
@@ -136,6 +142,7 @@ def worker_out(w: m.Worker, now: datetime | None = None) -> dict:
         "config_version": w.config_version, "desired": w.desired,
         "resources": {k: v for k, v in res.items() if k not in ("lease_denied",)},
         "lease_denied": res.get("lease_denied"),
+        "current_chunks": chunks or [],
     }
 
 

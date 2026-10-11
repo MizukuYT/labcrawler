@@ -122,7 +122,7 @@ class WorkerPatch(BaseModel):
 @router.get("")
 def list_workers(user: CurrentUser = Depends(viewer), s: Session = Depends(get_session)):
     now = wsvc.db_now(s)
-    return [wsvc.worker_out(w, now) for w in s.scalars(select(m.Worker).order_by(m.Worker.name))]
+    return [wsvc.worker_out(w, now, wsvc.current_chunks(s, w.id)) for w in s.scalars(select(m.Worker).order_by(m.Worker.name))]
 
 
 @router.get("/{worker_id}")
@@ -130,7 +130,7 @@ def get_worker(worker_id: uuid.UUID, user: CurrentUser = Depends(viewer), s: Ses
     w = s.get(m.Worker, worker_id)
     if not w:
         raise HTTPException(404, "сервер не найден")
-    return wsvc.worker_out(w, wsvc.db_now(s))
+    return wsvc.worker_out(w, wsvc.db_now(s), wsvc.current_chunks(s, w.id))
 
 
 @router.patch("/{worker_id}")
@@ -141,7 +141,7 @@ def patch_worker(worker_id: uuid.UUID, req: WorkerPatch, request: Request, user:
         raise HTTPException(404, "сервер не найден")
     wsvc.patch_worker(s, w, user=user, ip=ip_of(request), **req.model_dump(exclude_none=True))
     s.commit()
-    return wsvc.worker_out(w, wsvc.db_now(s))
+    return wsvc.worker_out(w, wsvc.db_now(s), wsvc.current_chunks(s, w.id))
 
 
 @router.get("/{worker_id}/metrics")

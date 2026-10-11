@@ -45,8 +45,9 @@ class Folded:
 def save_progress(s: Session, w: m.Worker, req: ProgressReq) -> dict:
     # 1. fencing + контрольная точка: устаревший агент отклоняется целиком (StaleLease -> 409)
     ch = leasing.checkpoint(s, req.chunk_id, w.id, req.attempt, req.next_id)
-    saved = save_items(s, w, ch, req.items)
-    return {"saved": saved, "next_id": ch.next_id, "lease_expires_at": ch.lease_expires_at}
+    saved, duplicates = save_items(s, w, ch, req.items)
+    # duplicates: ID, уже загруженные другим сервером; агент удаляет свою лишнюю копию
+    return {"saved": saved, "next_id": ch.next_id, "lease_expires_at": ch.lease_expires_at, "duplicates": duplicates}
 
 
 def _validate(s: Session, w: m.Worker, ch: m.RangeChunk, items: list[ItemResult]) -> None:
@@ -86,9 +87,9 @@ def _fold(items: list[ItemResult], existing_status: dict[int, str | None]) -> di
     return out
 
 
-def save_items(s: Session, w: m.Worker, ch: m.RangeChunk, items: list[ItemResult]) -> int:
+def save_items(s: Session, w: m.Worker, ch: m.RangeChunk, items: list[ItemResult]) -> tuple[int, list[int]]:
     if not items:
-        return 0
+        return 0, []
     _validate(s, w, ch, items)
     ids = sorted({i.external_id for i in items})
     rows = {i.external_id: i for i in s.scalars(
@@ -105,6 +106,7 @@ def save_items(s: Session, w: m.Worker, ch: m.RangeChunk, items: list[ItemResult
 
     folded = _fold(items, {i: (rows[i].status if rows[i].status != "pending" else None) for i in ids})
     updates: list[dict] = []
+    duplicates: list[int] = []
     meta_rows: list[dict] = []
     dl_rows: list[dict] = []
     for ext, f in folded.items():
@@ -113,6 +115,7 @@ def save_items(s: Session, w: m.Worker, ch: m.RangeChunk, items: list[ItemResult
         if it.status == "completed" and it.worker_id not in (None, w.id) and f.wants_download:
             emit_event(s, level="WARNING", op="duplicate_download", worker_id=w.id, job_id=ch.job_id, chunk_id=ch.id,
                        item_id=ext, result="ignored", message=f"ID {ext} уже загружен другим сервером; повтор игнорируется")
+            duplicates.append(ext)
             continue
         new_status = f.status if f.status is not None else ItemStatus(it.status)
         changed = new_status.value != it.status
@@ -135,7 +138,7 @@ def save_items(s: Session, w: m.Worker, ch: m.RangeChunk, items: list[ItemResult
     if dl_rows:
         _upsert_downloads(s, w, dl_rows)
     s.flush()
-    return len(items)
+    return len(items), duplicates
 
 
 def _upsert_metadata(s: Session, rows: list[dict]) -> None:

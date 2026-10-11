@@ -60,6 +60,7 @@ class LeasedChunk(BaseModel):
     leased_at: datetime
     lease_expires_at: datetime
     retry_ids: list[int] | None = None
+    done_ids: list[int] | None = None       # ID блока, уже окончательно подтверждённые (при повторной выдаче): не обрабатывать
     desired: dict[str, Any] = Field(default_factory=dict)
 
 

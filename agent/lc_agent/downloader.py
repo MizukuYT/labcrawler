@@ -85,6 +85,16 @@ def write_json_atomic(path: Path, data: dict) -> None:
         raise
 
 
+def remove_item_dir(dest_root: Path, item_id: int) -> int:
+    """Удалить каталог материала целиком (дубль). Возвращает число удалённых файлов; путь проверяется."""
+    d = item_dir(Path(dest_root), item_id)
+    if not d.exists():
+        return 0
+    n = sum(1 for p in d.rglob("*") if p.is_file())
+    shutil.rmtree(d)
+    return n
+
+
 def write_metadata(dest_root: Path, item_id: int, fields: dict) -> Path:
     """metadata.json (UTF-8, атомарно); нужен и для найденных, но не скачанных материалов."""
     d = item_dir(dest_root, item_id)

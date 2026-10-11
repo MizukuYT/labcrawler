@@ -42,11 +42,21 @@ def db_now(s: Session) -> datetime:
     return s.scalar(select(func.clock_timestamp()))
 
 
+CONFIRMED = ("completed", "not_found", "forbidden", "skipped")   # окончательные результаты: повторная обработка не нужна
+
+
 def _to_lease(s: Session, ch: m.RangeChunk, job: m.Job, w: m.Worker) -> LeasedChunk:
+    done_ids = None
+    if ch.attempt > 1:
+        # повторная выдача (отказ агента): ID, уже подтверждённые от прежнего владельца, обрабатывать заново не нужно —
+        # иначе материал будет скачан на второй сервер (дубль файла)
+        done_ids = list(s.scalars(select(m.Item.external_id).where(
+            m.Item.job_id == ch.job_id, m.Item.external_id >= ch.next_id, m.Item.external_id <= ch.range_end,
+            m.Item.status.in_(CONFIRMED))))
     return LeasedChunk(
         chunk_id=ch.id, job_id=ch.job_id, range_start=ch.range_start, range_end=ch.range_end, next_id=ch.next_id,
         attempt=ch.attempt, leased_at=ch.leased_at, lease_expires_at=ch.lease_expires_at, retry_ids=ch.retry_ids,
-        desired=compute_desired(s, job, w),
+        done_ids=done_ids, desired=compute_desired(s, job, w),
     )
 
 
