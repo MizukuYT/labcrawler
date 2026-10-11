@@ -40,5 +40,38 @@
     "ids_per_s": 28,
     "failed": 0,
     "recorded_at": "2026-10-11 15:05:47"
+  },
+  "real_mostly_missing": {
+    "ids": 40000,
+    "total_threads": 200,
+    "elapsed_s": 692.3,
+    "ids_per_s": 58,
+    "not_found": 30118,
+    "completed": 4000,
+    "recorded_at": "2026-10-11 15:17:25"
+  },
+  "real_external_rate_limit": {
+    "ids": 4000,
+    "mock_limit_rps": 60,
+    "share_429_first_quarter": 0.45,
+    "share_429_last_quarter": 0.161,
+    "total_429": 2833,
+    "elapsed_s": 295.0,
+    "final": {
+      "completed": 329,
+      "forbidden": 188,
+      "not_found": 3012,
+      "rate_limited": 71,
+      "skipped": 400
+    },
+    "recorded_at": "2026-10-11 15:22:25"
+  },
+  "real_big_downloads": {
+    "files": 10,
+    "file_mb": 64,
+    "total_mb": 640,
+    "elapsed_s": 5.1,
+    "aggregate_mb_per_s": 125.3,
+    "recorded_at": "2026-10-11 15:22:34"
   }
 }
