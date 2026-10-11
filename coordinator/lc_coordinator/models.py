@@ -165,6 +165,7 @@ class RangeChunk(Base):
     leased_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workers.id", ondelete="SET NULL"))
     lease_expires_at: Mapped[datetime | None] = ts()
     attempt: Mapped[int] = mapped_column(Integer, default=1)
+    retry_ids: Mapped[list | None] = mapped_column(JSONB)  # точечный повтор: обработать только эти ID
     created_at: Mapped[datetime] = ts(server_default=NOW)
     updated_at: Mapped[datetime] = ts(server_default=NOW, onupdate=NOW)
     __table_args__ = (

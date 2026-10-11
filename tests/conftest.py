@@ -42,3 +42,49 @@ def engine(pg_url):
 def db_session(engine):
     with Session(engine) as s:
         yield s
+
+
+PASSWORDS = {"viewer": "pw-viewer-123", "operator": "pw-operator-123", "administrator": "pw-admin-123"}
+
+
+@pytest.fixture()
+def lc_app(engine, pg_url):
+    """Приложение координатора + пользователи трёх ролей (v/o/a)."""
+    from lc_coordinator import db
+    from lc_coordinator.app import create_app
+    from lc_coordinator.security import Role, Settings, create_user
+
+    db.init_db(pg_url)
+    app = create_app(Settings(session_secret="test-secret", secure_cookies=True))
+    with Session(engine) as s:
+        for role in Role:
+            create_user(s, role.name, PASSWORDS[role.name], role)
+        s.commit()
+    return app
+
+
+@pytest.fixture()
+def clients(lc_app):
+    """{'viewer'|'operator'|'administrator': (TestClient, csrf_headers)}"""
+    from fastapi.testclient import TestClient
+
+    out = {}
+    for role, pw in PASSWORDS.items():
+        c = TestClient(lc_app, base_url="https://testserver")
+        r = c.post("/api/auth/login", json={"username": role, "password": pw})
+        assert r.status_code == 200, r.text
+        out[role] = (c, {"X-CSRF-Token": r.json()["csrf_token"]})
+    return out
+
+
+JOB_YAML = """
+job:
+  range: {from: 0, to: 99}
+  threads: 4
+  chunk_size: 10
+  global_rate_limit_rps: 20
+  url_template: "http://mock.local/{id}"
+servers:
+  - {name: w1, host: 10.0.0.1, ssh_user: u, ssh_key: /run/secrets/k1, storage_path: /data, threads: 2}
+  - {name: w2, host: 10.0.0.2, ssh_user: u, ssh_key: /run/secrets/k2, storage_path: /data, min_free_space_gb: 5}
+"""

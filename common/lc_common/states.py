@@ -76,6 +76,8 @@ JOB_TRANSITIONS: dict[tuple[JobState, str], JobState] = {
     (J.completed, "restart"): J.created,
     (J.failed, "restart"): J.created,
     (J.stopped, "restart"): J.created,
+    # явная операция «повторить ошибочные» разрешает завершённому заданию снова работать
+    (J.completed, "retry"): J.running,
 }
 
 TERMINAL = frozenset({J.stopped, J.completed, J.failed})

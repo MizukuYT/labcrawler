@@ -124,6 +124,13 @@ class JobConfig(_Strict):
             effective_threads(s, self.job)  # бросит ValueError, если потоки нигде не заданы
         return self
 
+    def to_storable(self) -> dict:
+        """JSON для хранения в jobs.config (диапазон как {from, to}, чтобы config грузился обратно)."""
+        d = self.model_dump(mode="json")
+        r = self.job.range
+        d["job"]["range"] = {"from": r.start, "to": r.end}
+        return d
+
     @classmethod
     def load_yaml(cls, text: str) -> "JobConfig":
         data = yaml.safe_load(text) or {}
