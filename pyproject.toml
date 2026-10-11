@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "labcrawler"
+version = "1.0.0"
+requires-python = ">=3.10"
+dependencies = [
+  "fastapi>=0.115", "uvicorn[standard]>=0.30", "sqlalchemy>=2.0", "alembic>=1.13",
+  "psycopg[binary]>=3.2", "httpx>=0.27", "asyncssh>=2.17", "psutil>=6.0",
+  "pydantic>=2.8", "pyyaml>=6.0", "jinja2>=3.1", "argon2-cffi>=23.1",
+  "python-multipart>=0.0.9", "itsdangerous>=2.2", "websockets>=13",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "hypothesis>=6.100", "ruff>=0.6", "locust>=2.29"]
+
+[tool.setuptools.packages.find]
+where = ["common", "coordinator", "agent", "mock"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+markers = ["docker: needs docker", "fault: fault tolerance", "load: load tests"]
