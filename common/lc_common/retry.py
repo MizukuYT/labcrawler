@@ -57,7 +57,7 @@ def classify_status(code: int) -> StatusClass:
         return "ok"
     if code == 404:
         return "not_found"
-    if code in (401, 403):
+    if code in (401, 403, 407, 451):      # доступ запрещён/требует авторизации/ограничен по закону: без обходов
         return "forbidden"
     if code == 429:
         return "rate_limited"

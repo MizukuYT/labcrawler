@@ -204,3 +204,21 @@ async def test_coordinator_restart_mid_job_loses_nothing(fleet, mock, live_coord
     with Session(engine) as s:
         assert s.query(m.Event).filter_by(op="coordinator.start").count() >= 2
         assert s.query(m.FileRec).count() == s.query(m.Item).filter_by(status="completed").count()   # без дублей файлов
+
+
+def test_cli_create_job_from_to_equivalent(engine, pg_url, tmp_path, monkeypatch):
+    """Раздел 3: эквивалент командной строки --from A --to B (нет --from -> 0, нет --to -> открытая граница)."""
+    from lc_coordinator import cli
+
+    cfg = tmp_path / "job.yaml"
+    cfg.write_text("job:\n  threads: 2\nservers:\n  - {name: a, host: h, ssh_user: u, ssh_key: /k, storage_path: /d}\n", encoding="utf-8")
+    monkeypatch.setenv("DATABASE_URL", pg_url)
+    for args, exp in ((["--from", "5", "--to", "9"], (5, 9)), (["--from", "7"], (7, None)), (["--to", "4"], (0, 4)),
+                      ([], (0, None)), (["--range", "[3,6]"], (3, 6))):
+        assert cli.main(["create-job", str(cfg), *args]) == 0
+    with Session(engine) as s:
+        got = [(j.range_start, j.range_end) for j in s.query(m.Job).order_by(m.Job.id)]
+    assert got == [(5, 9), (7, None), (0, 4), (0, None), (3, 6)]
+    import pytest as _pt
+    with _pt.raises(SystemExit):
+        cli.main(["create-job", str(cfg), "--from", "9", "--to", "3"])             # A > B отклоняется

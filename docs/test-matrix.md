@@ -95,7 +95,7 @@
 | Материал | Где |
 |---|---|
 | Исходный код координатора, агента, веб-интерфейса | `coordinator/`, `agent/`, `coordinator/lc_coordinator/web/`, общий код `common/`, mock `mock/` |
-| Схема БД и миграции | `coordinator/lc_coordinator/models.py`, `coordinator/lc_coordinator/migrations/versions/` |
+| Схема БД и миграции | [db-schema.md](db-schema.md) (ER-диаграмма, генерируется из моделей), `coordinator/lc_coordinator/models.py`, `coordinator/lc_coordinator/migrations/versions/` |
 | Описание API | [api.md](api.md), [api-reference.md](api-reference.md), [openapi.json](openapi.json) |
 | Конфигурация развёртывания | `deploy/compose.demo.yml`, `deploy/Dockerfile`, `deploy/caddy/Caddyfile`, `docker-compose.yml` (БД для тестов) |
 | Инструкции по установке | [install.md](install.md) |

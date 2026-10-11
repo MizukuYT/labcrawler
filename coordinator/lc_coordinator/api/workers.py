@@ -49,7 +49,10 @@ def heartbeat(worker_id: uuid.UUID, req: HeartbeatReq, request: Request, w: m.Wo
 def lease(worker_id: uuid.UUID, request: Request, w: m.Worker = Depends(require_worker),
           s: Session = Depends(get_session)):
     cfg = request.app.state.settings
-    policy = balancer.Policy(cpu_limit=cfg.balancer_cpu_limit, ram_limit=cfg.balancer_ram_limit)
+    threads = (w.desired or {}).get("threads") or w.threads or 8
+    # не больше двух загрузок на поток: иначе сервер копит очередь файлов и не успевает их завершать
+    policy = balancer.Policy(cpu_limit=cfg.balancer_cpu_limit, ram_limit=cfg.balancer_ram_limit,
+                             max_active_downloads=2 * int(threads))
 
     def gate(worker: m.Worker) -> None:
         d = balancer.can_lease(wsvc.snapshot(s, worker), policy)

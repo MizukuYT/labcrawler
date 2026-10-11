@@ -103,6 +103,35 @@ def cmd_rotate_tokens(a) -> int:
     return 0
 
 
+def cmd_create_job(a) -> int:
+    """Создать задание из YAML; диапазон можно переопределить аргументами --from/--to (эквивалент раздела 3)."""
+    from lc_common.ranges import RangeError, range_from_cli
+
+    cfg = JobConfig.load_yaml(Path(a.config).read_text(encoding="utf-8"))
+    if a.from_ is not None or a.to is not None or a.range:
+        try:
+            if a.range:
+                from lc_common.ranges import parse_range
+
+                cfg.job.range = parse_range(a.range)
+            else:
+                cfg.job.range = range_from_cli(a.from_, a.to)   # нет --from -> 0, нет --to -> открытая граница
+        except RangeError as e:
+            raise SystemExit(f"диапазон: {e}")
+    with Session(db.get_engine()) as s:
+        job, tokens = jobsvc.create_job(s, cfg, user=None, name=a.name)
+        if a.start:
+            jobsvc.start(s, job.id)
+        s.commit()
+        r = cfg.job.range
+        print(f"задание #{job.id} создано, диапазон [{r.start}, {'∞' if r.end is None else r.end}]{', запущено' if a.start else ''}")
+        if tokens and a.tokens_dir:
+            for name, tok in tokens.items():
+                _write_secret(Path(a.tokens_dir) / f"{name}.token", tok)
+            print(f"токены регистрации новых серверов записаны в {a.tokens_dir}")
+    return 0
+
+
 def cmd_bootstrap_demo(a) -> int:
     """Пользователи трёх ролей + задание с N серверами; токены регистрации и пароли — в файлы."""
     out = Path(a.out_dir)
@@ -151,6 +180,15 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--worker")
     t.add_argument("--out-dir", required=True)
     t.set_defaults(fn=cmd_rotate_tokens)
+    j = sub.add_parser("create-job", help="создать задание из YAML (--from/--to переопределяют диапазон)")
+    j.add_argument("config")
+    j.add_argument("--name", default="")
+    j.add_argument("--range", help='"[A,B]", "A", "[A,]" или пусто')
+    j.add_argument("--from", dest="from_", type=int)
+    j.add_argument("--to", type=int)
+    j.add_argument("--start", action="store_true")
+    j.add_argument("--tokens-dir")
+    j.set_defaults(fn=cmd_create_job)
     b = sub.add_parser("bootstrap-demo")
     b.add_argument("--agents", type=int, default=3)
     b.add_argument("--ids", type=int, default=5000)

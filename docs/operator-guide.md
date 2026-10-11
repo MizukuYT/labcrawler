@@ -107,5 +107,5 @@ curl -X POST localhost:9000/_admin/reset
 
 ## 10. CLI администратора
 
-`lc-admin migrate | create-user NAME ROLE | reset-password NAME | rotate-tokens (--all | --worker NAME) --out-dir DIR |
+`lc-admin migrate | create-job CONFIG.yaml [--from A] [--to B] [--range "[A,B]"] [--start] | create-user NAME ROLE | reset-password NAME | rotate-tokens (--all | --worker NAME) --out-dir DIR |
 bootstrap-demo`. Пароли и токены читаются из файлов/окружения и записываются в файлы (0600), на экран не выводятся.

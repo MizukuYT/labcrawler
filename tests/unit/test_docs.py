@@ -68,3 +68,13 @@ def test_spec_api_paths_are_all_implemented():
     }
     for method, path in required:
         assert method.lower() in norm.get(path, set()), (method, path)
+
+
+def test_db_schema_doc_is_up_to_date():
+    from gen_db_schema import document
+
+    on_disk = (ROOT / "docs" / "db-schema.md").read_text(encoding="utf-8")
+    assert on_disk == document(), "обновите: python scripts/gen_db_schema.py --write"
+    for t in ("users", "roles", "user_roles", "workers", "worker_metrics", "jobs", "job_workers", "range_chunks", "items",
+              "media_metadata", "downloads", "files", "events", "audit_log"):
+        assert f"### `{t}`" in on_disk

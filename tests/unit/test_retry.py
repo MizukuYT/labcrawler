@@ -48,7 +48,7 @@ def test_retry_after_garbage(v):
 
 @pytest.mark.parametrize(
     "code,cls",
-    [(200, "ok"), (204, "ok"), (404, "not_found"), (401, "forbidden"), (403, "forbidden"),
+    [(200, "ok"), (204, "ok"), (404, "not_found"), (401, "forbidden"), (403, "forbidden"), (407, "forbidden"), (451, "forbidden"),
      (429, "rate_limited"), (500, "retryable"), (502, "retryable"), (503, "retryable"),
      (504, "retryable"), (400, "fatal"), (410, "fatal")],
 )

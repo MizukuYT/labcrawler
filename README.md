@@ -45,6 +45,7 @@ pytest -m load -s                  # нагрузочные тесты
 
 [Архитектура](docs/architecture.md) · [API](docs/api.md) · [Установка и обновление](docs/install.md) ·
 [Руководство оператора](docs/operator-guide.md) · [Демонстрация и отказ сервера](docs/demo-failover.md) ·
+[Памятка студента (запуск, показ, защита)](docs/student-guide.md) · [Соответствие спецификации](docs/compliance.md) · [Схема БД](docs/db-schema.md) ·
 [Матрица требований](docs/test-matrix.md) · [Отчёт о нагрузке](docs/load-report.md) · [Ограничения](docs/limitations.md) ·
 диаграммы: [компоненты](docs/diagrams/components.md), [выдача блока](docs/diagrams/lease-sequence.md),
 [состояния задания](docs/diagrams/job-states.md).
