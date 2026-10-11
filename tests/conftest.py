@@ -55,7 +55,7 @@ def lc_app(engine, pg_url):
     from lc_coordinator.security import Role, Settings, create_user
 
     db.init_db(pg_url)
-    app = create_app(Settings(session_secret="test-secret", secure_cookies=True))
+    app = create_app(Settings(session_secret="test-secret", secure_cookies=True, balancer_ram_limit=100.0))
     with Session(engine) as s:
         for role in Role:
             create_user(s, role.name, PASSWORDS[role.name], role)

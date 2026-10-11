@@ -22,6 +22,7 @@ from lc_agent import sysmetrics
 from lc_agent.checker import CheckCfg, CheckOutcome, DownloadPlan, check_id
 from lc_agent.client import AuthError, CoordinatorClient, CoordinatorError, StaleLeaseError, Unavailable
 from lc_agent.config import AgentConfig
+from lc_agent import downloader as _dl
 from lc_agent.downloader import Cancelled, DiskLow, DownloadError, download, write_metadata
 from lc_agent.journal import Journal
 from lc_agent.ratelimit import DynamicLimiter, Limiters
@@ -142,6 +143,7 @@ class AgentRunner:
         self._tasks: list[asyncio.Task] = []
         self.processed_chunks: list[int] = []
         self.hb_ok = False
+        self.free_fn = None          # подмена измерения свободного места (тесты отказов)
 
     # ------------------------------------------------------------------ старт/остановка
 
@@ -462,7 +464,8 @@ class AgentRunner:
                 t0 = time.monotonic()
                 res = await download(plan, self.storage, meta, client=self.http, limiters=self.limiters, cfg=self.check_cfg,
                                      min_free_gb=self.min_free_gb, server=self.cfg.name, on_progress=prog,
-                                     cancel=ctx.cancel, journal=self.journal, sleep=self.sleep)
+                                     cancel=ctx.cancel, journal=self.journal, sleep=self.sleep,
+                                     free_fn=self.free_fn or _dl._free)
             self.stats.bytes_dl += res.size
             self.stats.dl_n += 1
             self.stats.dl_s_sum += time.monotonic() - t0

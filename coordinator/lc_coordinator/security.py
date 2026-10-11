@@ -45,6 +45,8 @@ class Settings:
     ssh_known_hosts: str | None = None       # файл known_hosts: проверка ключей серверов обязательна
     ssh_insecure_hostkeys: bool = False      # только стенд/тесты
     require_wss: bool = True
+    balancer_cpu_limit: float = 90.0         # выше — выдача блоков серверу приостанавливается
+    balancer_ram_limit: float = 90.0
     agent_dist_dir: str | None = None        # каталог с собранным wheel агента
     public_url: str | None = None            # адрес координатора для агентов
 
@@ -65,6 +67,8 @@ class Settings:
             ssh_known_hosts=os.environ.get("LC_SSH_KNOWN_HOSTS"),
             ssh_insecure_hostkeys=os.environ.get("LC_SSH_INSECURE") == "1",
             require_wss=os.environ.get("LC_INSECURE_COOKIES") != "1",
+            balancer_cpu_limit=float(os.environ.get("LC_BALANCER_CPU_LIMIT", 90)),
+            balancer_ram_limit=float(os.environ.get("LC_BALANCER_RAM_LIMIT", 90)),
             agent_dist_dir=os.environ.get("LC_AGENT_DIST"), public_url=os.environ.get("LC_PUBLIC_URL"))
 
 

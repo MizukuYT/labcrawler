@@ -85,7 +85,8 @@ class LiveCoord(str):
         from lc_coordinator.app import create_app
         from lc_coordinator.security import Settings
 
-        app = create_app(Settings(session_secret="test-secret", secure_cookies=True), fast_s=fast_s, alerts_s=alerts_s)
+        app = create_app(Settings(session_secret="test-secret", secure_cookies=True, balancer_ram_limit=100.0),
+                         fast_s=fast_s, alerts_s=alerts_s)
         self.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=self.port, log_level="error",
                                                     lifespan="on"))
         self.thread = threading.Thread(target=self.server.run, daemon=True)

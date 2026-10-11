@@ -20,7 +20,7 @@ FILE = 20_000
 
 def job_yaml(mock, base, to=1999, chunk=100, lease=30, threads=(("w1", 2), ("w2", 4), ("w3", 8)), rps=3000, extra=""):
     srv = "".join(
-        f"  - {{name: {n}, host: 127.0.0.1, ssh_user: u, ssh_key: /k, threads: {t}, "
+        f"  - {{name: {n}, host: 127.0.0.1, ssh_user: u, ssh_key: /k, threads: {t}, min_free_space_gb: 1, "
         f"storage_path: '{(base / n / 'storage').resolve()}'}}\n" for n, t in threads)
     return (f"job:\n  range: {{from: 0, to: {to}}}\n  chunk_size: {chunk}\n  lease_seconds: {lease}\n"
             f"  global_rate_limit_rps: {rps}\n  url_template: \"{mock}/{{id}}\"\n  allowed_hosts: [127.0.0.1]\n"
