@@ -84,7 +84,8 @@ def heartbeat(s: Session, w: m.Worker, req: HeartbeatReq, ip: str | None) -> Hea
     stopping = s.scalar(
         select(func.count()).select_from(m.RangeChunk).join(m.Job, m.Job.id == m.RangeChunk.job_id)
         .where(m.RangeChunk.leased_by == w.id, m.RangeChunk.status == "leased",
-               m.Job.state == JobState.stopping.value)) or 0
+               m.Job.state.in_((JobState.stopping.value, JobState.stopped.value, JobState.completed.value,
+                                JobState.failed.value)))) or 0
     if stopping:
         commands.append("cancel")
     # агент держит блок, который ему уже не принадлежит (аренда истекла и выдана другому)

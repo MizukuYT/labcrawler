@@ -71,22 +71,45 @@ from pathlib import Path
 from tests.conftest import _free_port
 
 
+class LiveCoord(str):
+    """URL живого координатора (str) + управление процессом: остановка и повторный запуск на том же порту."""
+
+    def __new__(cls, port: int):
+        obj = super().__new__(cls, f"http://127.0.0.1:{port}")
+        obj.port, obj.server, obj.thread = port, None, None
+        return obj
+
+    def start(self, fast_s: float = 0.5, alerts_s: float = 1.0):
+        import uvicorn
+
+        from lc_coordinator.app import create_app
+        from lc_coordinator.security import Settings
+
+        app = create_app(Settings(session_secret="test-secret", secure_cookies=True), fast_s=fast_s, alerts_s=alerts_s)
+        self.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=self.port, log_level="error",
+                                                    lifespan="on"))
+        self.thread = threading.Thread(target=self.server.run, daemon=True)
+        self.thread.start()
+        for _ in range(200):
+            if self.server.started:
+                return
+            _t.sleep(0.05)
+        raise RuntimeError("координатор не запустился")
+
+    def stop(self):
+        if self.server:
+            self.server.should_exit = True
+            self.thread.join(timeout=10)
+            self.server = None
+
+
 @pytest.fixture()
 def live_coord(lc_app):
-    """Реальный uvicorn с координатором (для агентов по HTTP)."""
-    import uvicorn
-
-    port = _free_port()
-    server = uvicorn.Server(uvicorn.Config(lc_app, host="127.0.0.1", port=port, log_level="error", lifespan="on"))
-    th = threading.Thread(target=server.run, daemon=True)
-    th.start()
-    for _ in range(100):
-        if server.started:
-            break
-        _t.sleep(0.05)
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    th.join(timeout=5)
+    """Реальный uvicorn с координатором (для агентов по HTTP); можно останавливать и перезапускать."""
+    lc = LiveCoord(_free_port())
+    lc.start()
+    yield lc
+    lc.stop()
 
 
 async def wait_for(fn, timeout=60.0, step=0.2, what="условие"):
