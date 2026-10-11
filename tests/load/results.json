@@ -1,0 +1,44 @@
+{
+  "api_large_range": {
+    "ids": 300000,
+    "agents": 30,
+    "elapsed_s": 88.1,
+    "ids_per_s": 3405,
+    "lease_p50_ms": 546.9,
+    "progress_p50_ms": 1275.9,
+    "complete_p50_ms": 1234.8,
+    "lease_p95_ms": 31285.7,
+    "progress_p95_ms": 4653.6,
+    "complete_p95_ms": 27601.8,
+    "lease_p99_ms": 31884.1,
+    "progress_p99_ms": 5304.6,
+    "complete_p99_ms": 27836.5,
+    "requests": {
+      "lease": 114,
+      "progress": 600,
+      "complete": 60
+    },
+    "recorded_at": "2026-10-11 14:59:46"
+  },
+  "real_hundreds_of_threads": {
+    "ids": 12000,
+    "agents": 6,
+    "threads_per_agent": 40,
+    "total_threads": 240,
+    "mock_latency_ms": 100,
+    "elapsed_s": 261.3,
+    "ids_per_s": 46,
+    "mock_max_inflight": 160,
+    "mock_requests": 16800,
+    "recorded_at": "2026-10-11 15:04:15"
+  },
+  "real_slow_responses": {
+    "ids": 2400,
+    "mock_latency_ms": 1000,
+    "total_threads": 300,
+    "elapsed_s": 86.4,
+    "ids_per_s": 28,
+    "failed": 0,
+    "recorded_at": "2026-10-11 15:05:47"
+  }
+}
