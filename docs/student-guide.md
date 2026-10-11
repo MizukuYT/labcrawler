@@ -76,7 +76,7 @@ python scripts/live_preflight.py 200673499                                      
 
 ```bash
 docker compose up -d postgres                  # БД для тестов (порт 5433), один раз
-.venv/Scripts/python -m pytest                 # ≈ 15 минут: 400+ тестов, ожидаемо «passed», 1 skipped
+.venv/Scripts/python -m pytest                 # ≈ 15 минут: 450 тестов, ожидаемо «passed», 1 skipped
 .venv/Scripts/python -m pytest tests/unit      # быстро (секунды): модульные
 .venv/Scripts/python -m pytest -m load -s      # нагрузочные (≈ 25 минут), результаты в tests/load/results.json
 ```
