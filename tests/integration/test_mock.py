@@ -100,12 +100,15 @@ def test_page_drop(mock):
 
 def test_rate_limit_429_and_stats(mock):
     httpx.post(f"{mock}/_admin/rate_limit", json={"rps": 3, "retry_after": 2})
-    codes = [get(f"{mock}/1").status_code for _ in range(10)]
+    # параллельно: скорость запросов не зависит от загрузки машины (последовательные могли укладываться в лимит)
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(10) as ex:
+        resp = list(ex.map(lambda _: get(f"{mock}/1"), range(10)))
+    codes = [x.status_code for x in resp]
     assert 429 in codes and 404 in codes
-    r = [get(f"{mock}/1") for _ in range(5)]
-    assert any(x.status_code == 429 and x.headers["retry-after"] == "2" for x in r)
+    assert any(x.status_code == 429 and x.headers["retry-after"] == "2" for x in resp)
     st = httpx.get(f"{mock}/_admin/stats").json()
-    assert st["by_status"]["429"] >= 2 and st["total"] >= 15
+    assert st["by_status"]["429"] >= 2 and st["total"] >= 10
     httpx.post(f"{mock}/_admin/rate_limit", json={"rps": None})
     assert get(f"{mock}/1").status_code == 404
 

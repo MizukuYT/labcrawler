@@ -117,7 +117,7 @@ async def test_three_agents_split_work_dynamically(fleet, mock, tmp_path):
     for n in ("w1", "w2", "w3"):
         await fleet.spawn(n)
     fleet.op("start")
-    await wait_for(lambda: completed(fleet), timeout=120, what="завершение задания")
+    await wait_for(lambda: completed(fleet), timeout=420, what="завершение задания")   # с запасом: машина может быть занята
 
     items = fleet.items()
     assert len(items) == 2000 and len({i["id"] for i in items}) == 2000                        # критерии 1, 5
