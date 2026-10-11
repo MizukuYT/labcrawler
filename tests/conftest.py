@@ -88,3 +88,49 @@ servers:
   - {name: w1, host: 10.0.0.1, ssh_user: u, ssh_key: /run/secrets/k1, storage_path: /data, threads: 2}
   - {name: w2, host: 10.0.0.2, ssh_user: u, ssh_key: /run/secrets/k2, storage_path: /data, min_free_space_gb: 5}
 """
+
+
+# --------------------------------------------------------------------- mock-сервис в фоне
+
+import socket
+import threading
+import time as _time
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture(scope="session")
+def mock_server():
+    """Реальный uvicorn с mock-сервисом (нужен для проверки обрывов соединения и Range)."""
+    import uvicorn
+
+    from lc_mock.server import app as mock_app
+
+    port = _free_port()
+    cfg = uvicorn.Config(mock_app, host="127.0.0.1", port=port, log_level="error", lifespan="off")
+    server = uvicorn.Server(cfg)
+    th = threading.Thread(target=server.run, daemon=True)
+    th.start()
+    for _ in range(100):
+        if server.started:
+            break
+        _time.sleep(0.05)
+    else:  # pragma: no cover
+        raise RuntimeError("mock не запустился")
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    th.join(timeout=5)
+
+
+@pytest.fixture()
+def mock(mock_server):
+    """URL mock-сервиса + сброс состояния до и после теста."""
+    import httpx
+
+    httpx.post(f"{mock_server}/_admin/reset")
+    yield mock_server
+    httpx.post(f"{mock_server}/_admin/reset")
