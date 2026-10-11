@@ -65,6 +65,21 @@ def test_safe_extension(v, ext):
     assert safe_extension(v) == ext
 
 
+def test_is_inside_pure_posix_and_windows():
+    from lc_common.paths import is_inside_pure as f
+
+    assert f("/data/videos", "/data/videos/200/200673499/video.mp4")
+    assert not f("/data/videos", "/data/videos/../etc/passwd")
+    assert not f("/data/videos", "/data/videos2/x")        # соседний каталог с общим префиксом
+    assert not f("/data/videos", "/etc/passwd")
+    assert not f("/data/videos", "relative/x")
+    assert not f("/data", "/data/a\x00b")
+    assert f("D:\\data", "D:\\data\\200\\1\\v.mp4")
+    assert f("D:\\data", "d:/data/1/v.mp4")
+    assert not f("D:\\data", "D:\\data\\..\\x")
+    assert not f("D:\\data", "E:\\data\\x")
+
+
 def test_negative_id(tmp_path):
     with pytest.raises(PathEscape):
         item_dir(tmp_path, -1)

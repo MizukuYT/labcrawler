@@ -163,6 +163,7 @@ class RangeChunk(Base):
     next_id: Mapped[int] = mapped_column(BigInteger)  # контрольная точка
     status: Mapped[str] = mapped_column(String(16), default=ChunkStatus.queued.value)
     leased_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workers.id", ondelete="SET NULL"))
+    leased_at: Mapped[datetime | None] = ts()  # время выдачи
     lease_expires_at: Mapped[datetime | None] = ts()
     attempt: Mapped[int] = mapped_column(Integer, default=1)
     retry_ids: Mapped[list | None] = mapped_column(JSONB)  # точечный повтор: обработать только эти ID

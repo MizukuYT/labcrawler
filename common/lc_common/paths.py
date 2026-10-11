@@ -69,3 +69,24 @@ def safe_extension(mime_or_name: str | None) -> str:
     if m and m.group(1) in _ALLOWED_EXT and "/" not in v.rsplit(".", 1)[0][-1:]:
         return m.group(1)
     return "bin"
+
+
+def is_inside_pure(root: str, path: str) -> bool:
+    """Проверка без файловой системы (координатор не видит диск агента): path лежит внутри root,
+    без компонентов '..', NUL и переходов между дисками. Поддерживает POSIX и Windows-пути."""
+    if not root or not path or "\x00" in path or "\x00" in root:
+        return False
+    win = ("\\" in root) or (len(root) > 1 and root[1] == ":")
+    mod = __import__("ntpath" if win else "posixpath")
+    if win:
+        root_n, path_n = root.replace("/", "\\"), path.replace("/", "\\")
+    else:
+        root_n, path_n = root, path
+    if any(part == ".." for part in re.split("[\\\\/]", path_n)):
+        return False
+    r = mod.normpath(root_n)
+    p = mod.normpath(path_n)
+    if win:
+        r, p = r.lower(), p.lower()
+    sep = "\\" if win else "/"
+    return p == r or p.startswith(r.rstrip(sep) + sep)

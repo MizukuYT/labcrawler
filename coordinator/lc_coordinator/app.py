@@ -13,10 +13,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.sessions = SessionManager(settings)
     app.state.login_limiter = LoginLimiter(settings.login_max_attempts, settings.login_window_s)
 
-    from lc_coordinator.api import auth, jobs
+    from lc_coordinator.api import auth, jobs, workers
 
     app.include_router(auth.router)
     app.include_router(jobs.router)
+    app.include_router(workers.router)
 
     @app.get("/api/health")
     def health():
