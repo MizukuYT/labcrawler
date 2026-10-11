@@ -44,7 +44,7 @@ def create_app(settings: Settings | None = None, background: bool = True, fast_s
         return JSONResponse({"detail": "база данных временно недоступна"}, status_code=503,
                             headers={"Retry-After": "5"})
 
-    from lc_coordinator.api import auth, jobs, workers, ws_ssh
+    from lc_coordinator.api import audit, auth, jobs, workers, ws_ssh
     from lc_coordinator.web import views
 
     @app.exception_handler(views.LoginRedirect)
@@ -55,6 +55,7 @@ def create_app(settings: Settings | None = None, background: bool = True, fast_s
     app.include_router(jobs.router)
     app.include_router(workers.router)
     app.include_router(ws_ssh.router)
+    app.include_router(audit.router)
     app.include_router(views.router)
     app.mount("/static", StaticFiles(directory=str(Path(views.__file__).parent / "static")), name="static")
 

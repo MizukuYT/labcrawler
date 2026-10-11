@@ -116,6 +116,7 @@ class WorkerPatch(BaseModel):
     threads: int | None = None
     rate_limit_rps: float | None = None
     host: str | None = None
+    min_free_space_gb: float | None = None   # резерв свободного места; ниже — выдача блоков приостанавливается
 
 
 @router.get("")

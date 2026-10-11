@@ -4,6 +4,7 @@
 
 | Метод | Путь | Группа |
 |---|---|---|
+| `GET` | `/api/audit` | audit |
 | `POST` | `/api/auth/login` | auth |
 | `POST` | `/api/auth/logout` | auth |
 | `GET` | `/api/auth/me` | auth |

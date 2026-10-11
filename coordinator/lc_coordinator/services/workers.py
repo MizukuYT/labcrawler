@@ -153,7 +153,8 @@ def mark_offline(s: Session, now: datetime | None = None, grace: float = 2 * HEA
 
 
 def patch_worker(s: Session, w: m.Worker, *, user, ip, status: str | None = None, threads: int | None = None,
-                 rate_limit_rps: float | None = None, host: str | None = None) -> m.Worker:
+                 rate_limit_rps: float | None = None, host: str | None = None,
+                 min_free_space_gb: float | None = None) -> m.Worker:
     changes: dict = {}
     if status is not None:
         if status not in ("enabled", "disabled"):
@@ -175,6 +176,11 @@ def patch_worker(s: Session, w: m.Worker, *, user, ip, status: str | None = None
     if host is not None:
         w.host = host
         changes["host"] = host
+    if min_free_space_gb is not None:
+        if min_free_space_gb < 0:
+            raise HTTPException(422, "min_free_space_gb должно быть >= 0")
+        w.min_free_space_gb = min_free_space_gb
+        changes["min_free_space_gb"] = min_free_space_gb
     s.flush()
     for jid in {l.job_id for l in s.scalars(select(m.JobWorker).where(m.JobWorker.worker_id == w.id))}:
         job = s.get(m.Job, jid)

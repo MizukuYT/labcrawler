@@ -3,14 +3,20 @@
 Повторная отправка того же батча (at-least-once) не создаёт дубликатов: items/media_metadata/downloads/files
 защищены уникальными ключами, статус не откатывается (merge_status), контрольная точка и результаты
 записываются в одной транзакции.
+
+Запись пакетная: результаты батча сначала сворачиваются по ID в памяти, затем выполняется фиксированное число
+SQL-запросов на батч (а не по запросу на элемент) — это основа производительности координатора.
 """
 from __future__ import annotations
 
-from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import Session
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
 
 from fastapi import HTTPException
+from sqlalchemy import case, func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session
 
 from lc_common.paths import is_inside_pure
 from lc_common.schemas import ItemResult, ProgressReq
@@ -20,6 +26,20 @@ from lc_coordinator.services import leasing
 from lc_coordinator.services.audit import emit_event
 
 VALID_STATUSES = {e.value for e in ItemStatus}
+META_FIELDS = ("title", "download_url", "mime", "size", "discovered_at", "extra")
+
+
+@dataclass
+class Folded:
+    """Результат нескольких сообщений об одном ID, свёрнутый в одно итоговое состояние."""
+    status: ItemStatus | None = None
+    attempts: int = 0
+    reason_code: str | None = None
+    http_status: int | None = None
+    meta: dict[str, Any] = field(default_factory=dict)
+    download: ItemResult | None = None          # последнее сообщение о загрузке (downloading/completed)
+    source_url: str | None = None
+    wants_download: bool = False
 
 
 def save_progress(s: Session, w: m.Worker, req: ProgressReq) -> dict:
@@ -29,9 +49,7 @@ def save_progress(s: Session, w: m.Worker, req: ProgressReq) -> dict:
     return {"saved": saved, "next_id": ch.next_id, "lease_expires_at": ch.lease_expires_at}
 
 
-def save_items(s: Session, w: m.Worker, ch: m.RangeChunk, items: list[ItemResult]) -> int:
-    if not items:
-        return 0
+def _validate(s: Session, w: m.Worker, ch: m.RangeChunk, items: list[ItemResult]) -> None:
     for it in items:
         if it.status not in VALID_STATUSES:
             raise HTTPException(422, f"неизвестный статус {it.status!r}")
@@ -43,78 +61,130 @@ def save_items(s: Session, w: m.Worker, ch: m.RangeChunk, items: list[ItemResult
                        message="путь файла вне каталога хранения сервера")
             s.commit()  # событие безопасности сохраняем, даже когда батч отклонён
             raise HTTPException(422, "local_path вне каталога хранения")
-    ids = [i.external_id for i in items]
-    existing = {i.external_id: i for i in s.scalars(
+
+
+def _fold(items: list[ItemResult], existing_status: dict[int, str | None]) -> dict[int, Folded]:
+    out: dict[int, Folded] = {}
+    for r in items:
+        f = out.setdefault(r.external_id, Folded())
+        old = f.status if f.status is not None else (ItemStatus(existing_status[r.external_id])
+                                                     if existing_status.get(r.external_id) not in (None, "pending") else None)
+        f.status = merge_status(old, ItemStatus(r.status))
+        f.attempts = max(f.attempts, r.attempts or 0)
+        if ItemStatus(r.status) == f.status:           # причина и HTTP-статус — от сообщения с итоговым статусом
+            f.reason_code, f.http_status = r.reason_code, r.http_status if r.http_status is not None else f.http_status
+        for k in META_FIELDS:
+            v = getattr(r, k)
+            if v is not None:
+                f.meta[k] = v
+        if r.source_url:
+            f.source_url = r.source_url
+        if r.status in ("downloading", "completed", "download_queued") or r.local_path:
+            f.wants_download = True
+            if f.download is None or r.status == "completed" or f.download.status != "completed":
+                f.download = r
+    return out
+
+
+def save_items(s: Session, w: m.Worker, ch: m.RangeChunk, items: list[ItemResult]) -> int:
+    if not items:
+        return 0
+    _validate(s, w, ch, items)
+    ids = sorted({i.external_id for i in items})
+    rows = {i.external_id: i for i in s.scalars(
         select(m.Item).where(m.Item.job_id == ch.job_id, m.Item.external_id.in_(ids)).with_for_update())}
-    missing = [i for i in ids if i not in existing]
+    missing = [i for i in ids if i not in rows]
     if missing:
         s.execute(pg_insert(m.Item).values(
-            [{"job_id": ch.job_id, "external_id": i, "status": "pending", "attempts": 0} for i in set(missing)]
+            [{"job_id": ch.job_id, "external_id": i, "status": "pending", "attempts": 0} for i in missing]
         ).on_conflict_do_nothing(constraint="uq_items_job_external"))
         s.flush()
         for i in s.scalars(select(m.Item).where(m.Item.job_id == ch.job_id, m.Item.external_id.in_(missing))
                            .with_for_update()):
-            existing[i.external_id] = i
-    n = 0
-    for r in items:
-        _apply(s, w, ch, existing[r.external_id], r)
-        n += 1
+            rows[i.external_id] = i
+
+    folded = _fold(items, {i: (rows[i].status if rows[i].status != "pending" else None) for i in ids})
+    updates: list[dict] = []
+    meta_rows: list[dict] = []
+    dl_rows: list[dict] = []
+    for ext, f in folded.items():
+        it = rows[ext]
+        # тот же ID уже загружен другим сервером (повторная выдача блока): повтор игнорируется
+        if it.status == "completed" and it.worker_id not in (None, w.id) and f.wants_download:
+            emit_event(s, level="WARNING", op="duplicate_download", worker_id=w.id, job_id=ch.job_id, chunk_id=ch.id,
+                       item_id=ext, result="ignored", message=f"ID {ext} уже загружен другим сервером; повтор игнорируется")
+            continue
+        new_status = f.status if f.status is not None else ItemStatus(it.status)
+        changed = new_status.value != it.status
+        updates.append({
+            "id": it.id, "status": new_status.value, "attempts": max(it.attempts or 0, f.attempts),
+            "reason_code": f.reason_code if (changed or f.reason_code) else it.reason_code,
+            "http_status": f.http_status if (f.http_status is not None and (changed or it.http_status is None)) else it.http_status,
+            "chunk_id": ch.id, "worker_id": w.id,
+        })
+        if new_status == ItemStatus.completed and f.status != ItemStatus.completed:
+            continue  # запоздалое сообщение после «completed»: метаданные и файл уже сохранены
+        if f.meta:
+            meta_rows.append({"item_id": it.id, "source_url": f.source_url, **{k: f.meta.get(k) for k in META_FIELDS}})
+        if f.wants_download and f.download is not None:
+            dl_rows.append(_download_row(w, it, f.download))
+    if updates:
+        s.execute(update(m.Item), updates)
+    if meta_rows:
+        _upsert_metadata(s, meta_rows)
+    if dl_rows:
+        _upsert_downloads(s, w, dl_rows)
     s.flush()
-    return n
+    return len(items)
 
 
-def _apply(s: Session, w: m.Worker, ch: m.RangeChunk, item: m.Item, r: ItemResult) -> None:
-    old = ItemStatus(item.status) if item.status else None
-    already_done_elsewhere = (old == ItemStatus.completed and item.worker_id not in (None, w.id)
-                              and r.status in ("completed", "downloading", "download_queued"))
-    new = merge_status(old if item.status != "pending" else None, ItemStatus(r.status))
-    changed = new.value != item.status
-    item.status = new.value
-    item.attempts = max(item.attempts or 0, r.attempts or 0)
-    if changed or r.reason_code:
-        item.reason_code = r.reason_code if changed else (item.reason_code or r.reason_code)
-    if r.http_status is not None and (changed or item.http_status is None):
-        item.http_status = r.http_status
-    item.chunk_id = ch.id
-    if not already_done_elsewhere:
-        item.worker_id = w.id
-    else:
-        emit_event(s, level="WARNING", op="duplicate_download", worker_id=w.id, job_id=ch.job_id, chunk_id=ch.id,
-                   item_id=item.external_id, result="ignored",
-                   message=f"ID {item.external_id} уже загружен другим сервером; повтор игнорируется")
-        return
-    if new == ItemStatus.completed and r.status != "completed":
-        return  # запоздалое «found» после «completed»: метаданные уже есть
-    # метаданные есть только у найденных материалов (source_url есть у любого результата и признаком не служит)
-    if any(v is not None for v in (r.title, r.download_url, r.mime, r.size, r.extra)):
-        _upsert_metadata(s, item, r)
-    if r.status in ("downloading", "completed", "download_queued") or r.local_path:
-        _upsert_download(s, w, item, r)
+def _upsert_metadata(s: Session, rows: list[dict]) -> None:
+    stmt = pg_insert(m.MediaMetadata).values(rows)
+    ex = stmt.excluded
+    cols = ("title", "source_url", "download_url", "mime", "size", "discovered_at", "extra")
+    s.execute(stmt.on_conflict_do_update(
+        index_elements=[m.MediaMetadata.item_id],
+        set_={c: func.coalesce(getattr(ex, c), getattr(m.MediaMetadata, c)) for c in cols}))
 
 
-def _upsert_metadata(s: Session, item: m.Item, r: ItemResult) -> None:
-    vals = {k: v for k, v in dict(title=r.title, source_url=r.source_url, download_url=r.download_url, mime=r.mime,
-                                  size=r.size, discovered_at=r.discovered_at, extra=r.extra).items() if v is not None}
-    stmt = pg_insert(m.MediaMetadata).values(item_id=item.id, **vals)
-    s.execute(stmt.on_conflict_do_update(index_elements=[m.MediaMetadata.item_id], set_=vals))
+def _download_row(w: m.Worker, item: m.Item, r: ItemResult) -> dict:
+    done = r.bytes_done if r.bytes_done is not None else ((r.size or 0) if r.status == "completed" else 0)
+    return {
+        "item_id": item.id, "attempt": r.download_attempt or 1, "worker_id": w.id,
+        "status": r.status if r.status in ("downloading", "completed") else "queued",
+        "bytes_total": r.size, "bytes_done": done, "checksum": r.checksum,
+        "error_code": r.reason_code if (r.reason_code and r.status not in ("completed", "downloading")) else None,
+        "finished_at": r.downloaded_at if r.status == "completed" else None,
+        "_file": ({"storage_path": r.local_path, "size": r.size, "mime": r.mime, "checksum": r.checksum,
+                   "downloaded_at": r.downloaded_at} if (r.status == "completed" and r.local_path) else None),
+    }
 
 
-def _upsert_download(s: Session, w: m.Worker, item: m.Item, r: ItemResult) -> None:
-    attempt = r.download_attempt or 1
-    vals = {"worker_id": w.id, "status": r.status if r.status in ("downloading", "completed") else "queued",
-            "bytes_total": r.size, "bytes_done": r.bytes_done if r.bytes_done is not None else (r.size or 0)
-            if r.status == "completed" else (r.bytes_done or 0)}
-    if r.checksum:
-        vals["checksum"] = r.checksum
-    if r.reason_code and r.status not in ("completed", "downloading"):
-        vals["error_code"] = r.reason_code
-    if r.status == "completed":
-        vals["finished_at"] = r.downloaded_at
-    stmt = pg_insert(m.Download).values(item_id=item.id, attempt=attempt, **vals)
-    dl_id = s.execute(stmt.on_conflict_do_update(constraint="uq_downloads_item_attempt", set_=vals)
-                      .returning(m.Download.id)).scalar_one()
-    if r.status == "completed" and r.local_path:
-        fv = {"size": r.size, "mime": r.mime, "checksum": r.checksum, "server_name": w.name,
-              "downloaded_at": r.downloaded_at}
-        fstmt = pg_insert(m.FileRec).values(download_id=dl_id, storage_path=r.local_path, **fv)
-        s.execute(fstmt.on_conflict_do_update(constraint="uq_files_download_path", set_=fv))
+def _upsert_downloads(s: Session, w: m.Worker, rows: list[dict]) -> None:
+    files = {(r["item_id"], r["attempt"]): r.pop("_file") for r in rows}
+    stmt = pg_insert(m.Download).values(rows)
+    ex = stmt.excluded
+    # не затираем известные значения пустыми; статус «completed» не заменяется менее продвинутым
+    set_ = {
+        "worker_id": ex.worker_id,
+        "status": case((m.Download.status == "completed", m.Download.status), else_=ex.status),
+        "bytes_total": func.coalesce(ex.bytes_total, m.Download.bytes_total),
+        "bytes_done": func.greatest(ex.bytes_done, m.Download.bytes_done),
+        "checksum": func.coalesce(ex.checksum, m.Download.checksum),
+        "error_code": func.coalesce(ex.error_code, m.Download.error_code),
+        "finished_at": func.coalesce(ex.finished_at, m.Download.finished_at),
+    }
+    returned = s.execute(stmt.on_conflict_do_update(constraint="uq_downloads_item_attempt", set_=set_)
+                         .returning(m.Download.id, m.Download.item_id, m.Download.attempt)).all()
+    file_rows = []
+    for dl_id, item_id, attempt in returned:
+        fv = files.get((item_id, attempt))
+        if fv:
+            file_rows.append({"download_id": dl_id, "server_name": w.name, **fv})
+    if file_rows:
+        fstmt = pg_insert(m.FileRec).values(file_rows)
+        fex = fstmt.excluded
+        s.execute(fstmt.on_conflict_do_update(
+            constraint="uq_files_download_path",
+            set_={c: func.coalesce(getattr(fex, c), getattr(m.FileRec, c))
+                  for c in ("size", "mime", "checksum", "server_name", "downloaded_at")}))

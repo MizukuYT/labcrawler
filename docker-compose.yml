@@ -1,6 +1,10 @@
+# PostgreSQL для тестов (порт 5433). Параметры durability ослаблены ТОЛЬКО для тестовой БД (скорость на ноутбуке/Windows);
+# в рабочем стенде (deploy/compose.demo.yml) используются настройки PostgreSQL по умолчанию.
 services:
   postgres:
     image: postgres:16
+    command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off",
+              "-c", "shared_buffers=256MB", "-c", "max_connections=200"]
     environment:
       POSTGRES_USER: lc
       POSTGRES_PASSWORD: lc
