@@ -22,4 +22,5 @@ where = ["common", "coordinator", "agent", "mock"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+pythonpath = ["."]
 markers = ["docker: needs docker", "fault: fault tolerance", "load: load tests"]
