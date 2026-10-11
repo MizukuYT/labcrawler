@@ -391,7 +391,8 @@ class AgentRunner:
 
     async def _process_chunk(self, ctx: ChunkCtx) -> None:
         ids = ctx.ids
-        B = self.cfg.batch_size
+        # пачка не меньше удвоенного числа потоков: иначе барьер между пачками оставляет потоки без работы
+        B = max(self.cfg.batch_size, 2 * self.threads.limit)
         ctx.started = True
         try:
             for k in range(0, len(ids), B):
