@@ -40,6 +40,13 @@ class Settings:
     session_ttl_s: int = 8 * 3600
     login_max_attempts: int = 5
     login_window_s: int = 60
+    ssh_max_session_s: float = 900.0         # короткоживущие SSH-сессии: 15 минут
+    ssh_idle_s: float = 300.0                # автозавершение неактивной сессии: 5 минут
+    ssh_known_hosts: str | None = None       # файл known_hosts: проверка ключей серверов обязательна
+    ssh_insecure_hostkeys: bool = False      # только стенд/тесты
+    require_wss: bool = True
+    agent_dist_dir: str | None = None        # каталог с собранным wheel агента
+    public_url: str | None = None            # адрес координатора для агентов
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -51,7 +58,14 @@ class Settings:
         if not secret:
             # эфемерный секрет: сессии не переживают рестарт, но дыры нет
             secret = pysecrets.token_urlsafe(48)
-        return cls(session_secret=secret, secure_cookies=os.environ.get("LC_INSECURE_COOKIES") != "1")
+        return cls(
+            session_secret=secret, secure_cookies=os.environ.get("LC_INSECURE_COOKIES") != "1",
+            ssh_max_session_s=float(os.environ.get("LC_SSH_MAX_SESSION_S", 900)),
+            ssh_idle_s=float(os.environ.get("LC_SSH_IDLE_S", 300)),
+            ssh_known_hosts=os.environ.get("LC_SSH_KNOWN_HOSTS"),
+            ssh_insecure_hostkeys=os.environ.get("LC_SSH_INSECURE") == "1",
+            require_wss=os.environ.get("LC_INSECURE_COOKIES") != "1",
+            agent_dist_dir=os.environ.get("LC_AGENT_DIST"), public_url=os.environ.get("LC_PUBLIC_URL"))
 
 
 _ph = PasswordHasher()

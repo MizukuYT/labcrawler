@@ -40,6 +40,12 @@ def _set(s: Session, code: str, subject: str, active: bool, message: str, *, job
     return False
 
 
+def set_unreachable(s: Session, w: m.Worker, unreachable: bool, detail: str = "") -> bool:
+    """Предупреждение «сервер недоступен» (по результату SSH-проверки координатора)."""
+    return _set(s, "worker_unreachable", w.name, unreachable, f"{w.name}: сервер недоступен по SSH {detail}".strip(),
+                worker_id=w.id)
+
+
 def open_alerts(s: Session) -> list[m.Event]:
     out = []
     keys = s.scalars(select(m.Event.data["key"].astext).where(m.Event.op == "alert.open").distinct()).all()

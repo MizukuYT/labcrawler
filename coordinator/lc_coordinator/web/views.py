@@ -244,6 +244,16 @@ def f_worker(request: Request, worker_id: uuid.UUID, user: CurrentUser = Depends
     return render(request, "f_worker.html", user, v=vm.worker_vm(s, w, now), hist=vm.worker_history(s, w.id))
 
 
+@router.get("/ssh/{worker_id}", response_class=HTMLResponse)
+def ssh_page(request: Request, worker_id: uuid.UUID, user: CurrentUser = Depends(need(Role.administrator)),
+             s: Session = Depends(get_session)):
+    w = s.get(m.Worker, worker_id)
+    if not w:
+        raise HTTPException(404, "сервер не найден")
+    st = request.app.state.settings
+    return render(request, "ssh.html", user, w=w, page="workers", idle_s=int(st.ssh_idle_s), max_s=int(st.ssh_max_session_s))
+
+
 # ----------------------------------------------------------------- задания
 
 @router.get("/jobs", response_class=HTMLResponse)

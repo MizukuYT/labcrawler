@@ -32,6 +32,10 @@ def create_app(settings: Settings | None = None, background: bool = True, fast_s
     app.state.sessions = SessionManager(settings)
     app.state.login_limiter = LoginLimiter(settings.login_max_attempts, settings.login_window_s)
     app.state.background = bg
+    from lc_coordinator.secret_store import SecretProvider
+    from lc_coordinator.ssh.gateway import AsyncsshConnector
+
+    app.state.ssh_connector = AsyncsshConnector(SecretProvider(), settings.ssh_known_hosts, settings.ssh_insecure_hostkeys)
 
     @app.exception_handler(OperationalError)
     @app.exception_handler(DBAPIError)
@@ -40,7 +44,7 @@ def create_app(settings: Settings | None = None, background: bool = True, fast_s
         return JSONResponse({"detail": "база данных временно недоступна"}, status_code=503,
                             headers={"Retry-After": "5"})
 
-    from lc_coordinator.api import auth, jobs, workers
+    from lc_coordinator.api import auth, jobs, workers, ws_ssh
     from lc_coordinator.web import views
 
     @app.exception_handler(views.LoginRedirect)
@@ -50,6 +54,7 @@ def create_app(settings: Settings | None = None, background: bool = True, fast_s
     app.include_router(auth.router)
     app.include_router(jobs.router)
     app.include_router(workers.router)
+    app.include_router(ws_ssh.router)
     app.include_router(views.router)
     app.mount("/static", StaticFiles(directory=str(Path(views.__file__).parent / "static")), name="static")
 

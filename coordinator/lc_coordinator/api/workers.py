@@ -14,10 +14,13 @@ from lc_common.schemas import (
 )
 from lc_coordinator import models as m
 from lc_coordinator.db import get_session
-from lc_coordinator.security import CurrentUser, Role, check_agent_api, require_role, require_worker
+from lc_coordinator.security import (
+    CurrentUser, Role, check_agent_api, issue_enrollment_token, require_role, require_worker,
+)
 from lc_coordinator.services import balancer, ingest, leasing
 from lc_coordinator.services import workers as wsvc
-from lc_coordinator.services.audit import emit_event
+from lc_coordinator.services.audit import audit, emit_event
+from lc_coordinator.services import alerts as alertsvc
 
 router = APIRouter(prefix="/api/workers", tags=["workers"])
 viewer = require_role(Role.viewer)
@@ -145,3 +148,76 @@ def worker_metrics(worker_id: uuid.UUID, since: datetime | None = None, limit: i
     rows = s.scalars(q.order_by(m.WorkerMetric.id.desc()).limit(limit)).all()
     cols = [c.name for c in m.WorkerMetric.__table__.columns if c.name not in ("worker_id",)]
     return [{c: getattr(r, c) for c in cols} for r in reversed(rows)]
+
+
+# ------------------------------------------------------------- администрирование серверов (SSH, токены)
+
+admin = require_role(Role.administrator)
+
+
+def _target(w: m.Worker):
+    from lc_coordinator.ssh.gateway import SshTarget
+
+    return SshTarget(host=w.host, port=w.ssh_port, user=w.ssh_user or "",
+                     key_ref=w.ssh_key_ref if w.auth_method == "key" else None,
+                     password_ref=w.ssh_key_ref if w.auth_method == "password_ref" else None, name=w.name)
+
+
+@router.post("/{worker_id}/check")
+async def check_worker(worker_id: uuid.UUID, request: Request, user: CurrentUser = Depends(admin),
+                       s: Session = Depends(get_session)):
+    """Проверка доступности сервера по SSH (серверная часть координатора)."""
+    from lc_coordinator.ssh import deploy
+
+    w = s.get(m.Worker, worker_id)
+    if not w:
+        raise HTTPException(404, "сервер не найден")
+    res = await deploy.check_reachable(request.app.state.ssh_connector, _target(w))
+    alertsvc.set_unreachable(s, w, not res.ok, res.error or "")
+    audit(s, user=user, action="worker.check", target_type="worker", target_id=w.id, ip=ip_of(request),
+          details={"ok": res.ok})
+    s.commit()
+    return {"ok": res.ok, "error": res.error, "latency_ms": res.latency_ms}
+
+
+@router.post("/{worker_id}/rotate-token")
+def rotate_token(worker_id: uuid.UUID, request: Request, user: CurrentUser = Depends(admin),
+                 s: Session = Depends(get_session)):
+    """Ротация токена агента: старый отзывается, выдаётся новый одноразовый токен регистрации (показывается один раз)."""
+    w = s.get(m.Worker, worker_id)
+    if not w:
+        raise HTTPException(404, "сервер не найден")
+    w.token_hash = None
+    token = issue_enrollment_token(s, w)
+    audit(s, user=user, action="worker.rotate_token", target_type="worker", target_id=w.id, ip=ip_of(request))
+    emit_event(s, op="worker.rotate_token", worker_id=w.id, message=f"токен агента {w.name} отозван, выдан токен регистрации")
+    s.commit()
+    return {"enrollment_token": token}
+
+
+@router.post("/{worker_id}/deploy")
+async def deploy_agent(worker_id: uuid.UUID, request: Request, user: CurrentUser = Depends(admin),
+                       s: Session = Depends(get_session)):
+    """Установка/обновление агента по SSH: wheel из каталога LC_AGENT_DIST."""
+    from pathlib import Path
+
+    from lc_coordinator.ssh import deploy
+
+    st = request.app.state.settings
+    w = s.get(m.Worker, worker_id)
+    if not w:
+        raise HTTPException(404, "сервер не найден")
+    if not st.agent_dist_dir or not st.public_url:
+        raise HTTPException(409, "не настроены LC_AGENT_DIST и LC_PUBLIC_URL")
+    wheels = sorted(Path(st.agent_dist_dir).glob("labcrawler-*.whl"))
+    if not wheels:
+        raise HTTPException(409, "в LC_AGENT_DIST нет wheel-пакета агента")
+    token = issue_enrollment_token(s, w) if not w.token_hash else None
+    s.commit()
+    res = await deploy.install_or_update_agent(
+        request.app.state.ssh_connector, _target(w), wheel=wheels[-1], coordinator_url=st.public_url, agent_name=w.name,
+        storage_path=w.storage_path, enroll_token=token)
+    audit(s, user=user, action="worker.deploy", target_type="worker", target_id=w.id, ip=ip_of(request),
+          details={"ok": res.ok, "steps": res.steps, "error": res.error})
+    s.commit()
+    return {"ok": res.ok, "steps": res.steps, "error": res.error}

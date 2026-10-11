@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}SSH · {{ w.name }} · LabCrawler{% endblock %}
+{% block content %}
+<h1>SSH-терминал: {{ w.name }}</h1>
+<p><a href="/workers/{{ w.id }}">← сервер</a></p>
+<div class="card">
+  <p class="muted">Соединение устанавливает сервер координатора; ключ браузеру не передаётся. Сессия завершается через
+  {{ max_s // 60 }} мин или после {{ idle_s // 60 }} мин бездействия. Все команды записываются в журнал аудита.
+  Опасные команды (удаление корня, перезагрузка, sudo, чтение ключей и т.п.) блокируются политикой. Терминал построчный:
+  стрелки, Tab и полноэкранные программы не поддерживаются.</p>
+  <div class="row">
+    <button id="t-connect" class="primary" type="button" data-ws="/ws/ssh/{{ w.id }}">Подключиться</button>
+    <button id="t-close" type="button" disabled>Завершить сессию</button>
+    <button id="t-ctrlc" type="button" disabled>Ctrl-C</button>
+    <span id="t-status" class="muted" role="status">не подключено</span>
+  </div>
+  <pre id="t-out" class="term" aria-live="polite"></pre>
+  <form id="t-form" class="inline" autocomplete="off">
+    <label for="t-in" class="muted">Команда</label>
+    <input id="t-in" size="60" disabled spellcheck="false" autocapitalize="off" autocomplete="off">
+    <button type="submit" disabled id="t-send">Выполнить</button>
+  </form>
+</div>
+<script src="/static/terminal.js" defer></script>
+{% endblock %}
