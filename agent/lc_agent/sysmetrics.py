@@ -65,7 +65,10 @@ def collect(storage_path: Path | str, prev: SysSample | None = None, proc: psuti
     sw = _safe(psutil.swap_memory)
     if sw:
         s.swap_used = sw.used
-    du = _safe(lambda: psutil.disk_usage(str(storage_path)))
+    probe = Path(storage_path)
+    while not probe.exists() and probe != probe.parent:   # каталог хранения ещё не создан: берём ближайший существующий
+        probe = probe.parent
+    du = _safe(lambda: psutil.disk_usage(str(probe)))
     if du:
         s.disk_total, s.disk_free = du.total, du.free
     io = _safe(psutil.disk_io_counters)

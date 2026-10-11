@@ -137,8 +137,17 @@ def maybe_finish(s: Session, job: m.Job, now: datetime | None = None) -> bool:
 
 # ------------------------------------------------------------- операции владельца аренды
 
+def _lock_job_of_chunk(s: Session, chunk_id: int) -> None:
+    """Порядок блокировок везде одинаков: сначала задание, потом блок (иначе возможна взаимоблокировка).
+    Блокировка задания сериализует переходы pausing/stopping -> paused/stopped и завершение задания."""
+    jid = s.scalar(select(m.RangeChunk.job_id).where(m.RangeChunk.id == chunk_id))
+    if jid is not None:
+        jobsvc.get_job(s, jid, lock=True)
+
+
 def _owned(s: Session, chunk_id: int, worker_id: uuid.UUID, attempt: int, *, allow_done: bool = False) -> m.RangeChunk:
-    ch = s.scalars(select(m.RangeChunk).where(m.RangeChunk.id == chunk_id).with_for_update()).first()
+    ch = s.scalars(select(m.RangeChunk).where(m.RangeChunk.id == chunk_id).with_for_update()
+                   .execution_options(populate_existing=True)).first()
     if ch is None:
         raise StaleLease(f"блок {chunk_id} не найден")
     if ch.leased_by != worker_id or ch.attempt != attempt:
@@ -170,6 +179,7 @@ def checkpoint(s: Session, chunk_id: int, worker_id: uuid.UUID, attempt: int, ne
 
 
 def complete(s: Session, chunk_id: int, worker_id: uuid.UUID, attempt: int) -> m.RangeChunk:
+    _lock_job_of_chunk(s, chunk_id)
     ch = _owned(s, chunk_id, worker_id, attempt, allow_done=True)  # повтор complete идемпотентен
     if ch.status == "done":
         return ch
@@ -184,6 +194,7 @@ def complete(s: Session, chunk_id: int, worker_id: uuid.UUID, attempt: int) -> m
 def fail(s: Session, chunk_id: int, worker_id: uuid.UUID, attempt: int, error_code: str = "agent_error",
          next_id: int | None = None, message: str = "") -> m.RangeChunk:
     """Агент возвращает блок: контрольная точка сохраняется, блок идёт в очередь (или failed после лимита)."""
+    _lock_job_of_chunk(s, chunk_id)
     ch = _owned(s, chunk_id, worker_id, attempt, allow_done=True)
     if ch.status == "done":
         return ch
@@ -204,16 +215,20 @@ def fail(s: Session, chunk_id: int, worker_id: uuid.UUID, attempt: int, error_co
 def reap_expired(s: Session, now: datetime | None = None) -> int:
     """Просроченные аренды возвращаются в очередь (фоновая задача каждые ~5 с)."""
     now = now or db_now(s)
-    rows = s.execute(
-        update(m.RangeChunk)
-        .where(m.RangeChunk.status == "leased", m.RangeChunk.lease_expires_at < now)
-        .values(status="queued", leased_by=None, lease_expires_at=None, attempt=m.RangeChunk.attempt + 1)
-        .returning(m.RangeChunk.id, m.RangeChunk.job_id)
-    ).all()
-    for cid, jid in rows:
-        emit_event(s, level="WARNING", op="lease.reaped", job_id=jid, chunk_id=cid, result="requeued",
-                   message=f"аренда блока {cid} истекла, блок возвращён в очередь")
-    for jid in {r[1] for r in rows}:
-        job = s.get(m.Job, jid)
+    job_ids = sorted(set(s.scalars(select(m.RangeChunk.job_id).where(
+        m.RangeChunk.status == "leased", m.RangeChunk.lease_expires_at < now)).all()))
+    total = 0
+    for jid in job_ids:
+        job = jobsvc.get_job(s, jid, lock=True)          # сначала задание, потом блоки
+        rows = s.execute(
+            update(m.RangeChunk)
+            .where(m.RangeChunk.job_id == jid, m.RangeChunk.status == "leased", m.RangeChunk.lease_expires_at < now)
+            .values(status="queued", leased_by=None, lease_expires_at=None, attempt=m.RangeChunk.attempt + 1)
+            .returning(m.RangeChunk.id)
+        ).all()
+        for (cid,) in rows:
+            emit_event(s, level="WARNING", op="lease.reaped", job_id=jid, chunk_id=cid, result="requeued",
+                       message=f"аренда блока {cid} истекла, блок возвращён в очередь")
+        total += len(rows)
         jobsvc.settle(s, job)
-    return len(rows)
+    return total

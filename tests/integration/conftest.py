@@ -59,3 +59,52 @@ def env(lc_app, clients):
     e.app, e.clients, e.job_id, e.agents = lc_app, clients, job["id"], agents
     e.op = lambda name: co.post(f"/api/jobs/{e.job_id}/{name}", headers=ho)
     return e
+
+
+# --------------------------------------------------------------------- живой координатор и флот агентов
+
+import asyncio
+import threading
+import time as _t
+from pathlib import Path
+
+from tests.conftest import _free_port
+
+
+@pytest.fixture()
+def live_coord(lc_app):
+    """Реальный uvicorn с координатором (для агентов по HTTP)."""
+    import uvicorn
+
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(lc_app, host="127.0.0.1", port=port, log_level="error", lifespan="on"))
+    th = threading.Thread(target=server.run, daemon=True)
+    th.start()
+    for _ in range(100):
+        if server.started:
+            break
+        _t.sleep(0.05)
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    th.join(timeout=5)
+
+
+async def wait_for(fn, timeout=60.0, step=0.2, what="условие"):
+    end = _t.monotonic() + timeout
+    while _t.monotonic() < end:
+        v = fn()
+        if v:
+            return v
+        await asyncio.sleep(step)
+    raise AssertionError(f"не дождались: {what}")
+
+
+def crash(runner):
+    """Имитация kill -9: все задачи агента обрываются без освобождения блоков."""
+    runner.stopping = True
+    for t in runner._tasks:
+        t.cancel()
+    for c in runner.ctxs:
+        for t in [c.fin_task, *c.dl_tasks]:
+            if t:
+                t.cancel()

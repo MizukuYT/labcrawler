@@ -27,6 +27,11 @@ def test_denials(kw, reason):
     assert not d.allowed and d.reason == reason
 
 
+def test_unknown_disk_with_reserve_is_denied():
+    assert can_lease(snap(min_free_gb=5)).reason == "disk_unknown"
+    assert can_lease(snap(min_free_gb=0)).allowed          # резерв не задан — неизвестность не мешает
+
+
 def test_few_requests_do_not_trigger_error_storm():
     assert can_lease(snap(window_requests=5, window_errors=5)).allowed
 

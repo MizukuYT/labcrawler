@@ -45,6 +45,8 @@ class Policy:
 def can_lease(s: WorkerSnapshot, p: Policy = Policy()) -> Decision:
     if s.free_disk_gb is not None and s.free_disk_gb < s.min_free_gb:
         return Decision(False, "low_disk")
+    if s.free_disk_gb is None and s.min_free_gb > 0:
+        return Decision(False, "disk_unknown")      # резерв задан, но свободное место неизвестно: безопаснее не выдавать
     if (s.cpu is not None and s.cpu > p.cpu_limit) or (s.ram_pct is not None and s.ram_pct > p.ram_limit):
         return Decision(False, "overloaded")
     if s.window_requests >= p.min_requests_for_errors and s.window_errors / s.window_requests > p.error_ratio:
