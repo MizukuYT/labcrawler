@@ -61,6 +61,22 @@ servers:
 
 SSH-ключи указываются **только ссылкой** на файл/секрет; значение ключа в конфигурации отвергается валидацией.
 
+Блоки раздела 24 (все необязательны, подробности — [advanced-features.md](advanced-features.md)):
+
+```yaml
+job:
+  adaptive_chunks: {enabled: true, target_seconds: 20, min_size: 20, max_size: 2000}
+  autoscale: {enabled: true, min_servers: 1, max_servers: 8, scale_up_eta_s: 300, scale_down_eta_s: 30, cooldown_s: 30,
+              hook_url: "http://orchestrator:9000/hook", provision: {name_prefix: auto, threads: 8, storage_path: /data/videos}}
+  bandwidth: {limit_mbps: 800, auto: true, min_mbps: 40}        # потолок скорости загрузок на все серверы
+  dedup: {mode: link}                                           # off | link | reference
+  replication: {enabled: true, kind: s3, endpoint_url: "http://s3:9090", bucket: lc-archive, prefix: demo,
+                access_key_ref: /run/secrets/s3_access, secret_key_ref: /run/secrets/s3_secret, delete_local: false}
+  limits: {max_total_bytes: 107374182400, max_files: 100000}    # квоты задания
+servers:
+  - {name: spare-1, host: 10.0.0.9, standby: true, download_threads: 4, ...}   # резервный сервер; потоки загрузок
+```
+
 ## Серверы и агенты (`/api/workers…`)
 
 | Метод и путь | Кто | Назначение |
@@ -90,6 +106,31 @@ SSH-ключи указываются **только ссылкой** на фа�
 `ItemResult`: `external_id`, `status` (13 статусов раздела 7), `reason_code`, `http_status`, `attempts`, метаданные
 (`title`, `source_url`, `download_url`, `mime`, `size`, `checksum`, `local_path`, даты, `extra`). Путь `local_path`
 обязан лежать внутри каталога хранения сервера (`path_outside_storage` → `422` и событие безопасности).
+
+## Расширения (раздел 24)
+
+Полный перечень — в [`api-reference.md`](api-reference.md). Все методы ниже доступны по ролям так же, как остальные
+(чтение — `viewer`, управление — `operator`/`administrator`).
+
+| Метод и путь | Роль | Назначение |
+|---|---|---|
+| `GET /api/jobs/{id}/insights` | viewer | Сводка: дедупликация, репликация, пропускная способность, автомасштабирование, адаптивные блоки, очереди по серверам |
+| `PATCH /api/jobs/{id}/live` | operator | Дополнительно: `download_threads` (потоки загрузок по серверам), `bandwidth_limit_mbps` (0 — снять), `bandwidth_auto` |
+| `POST /api/workers/{id}/replicas` | агент | Результаты репликации файлов в объектное хранилище |
+| `POST /api/workers/{id}/deploy?wait_s=` | administrator | Установка/обновление агента по SSH на чистый сервер, ожидание регистрации |
+| `GET /api/traces`, `GET /api/traces/{trace_id}` | viewer | Трассировка: список трейсов блоков и дерево спанов |
+| `GET /api/cluster` | viewer | Экземпляры координатора и лидер |
+| `GET /api/agent/package` | агент | Пакет агента для самообновления (ответ подписан) |
+| `GET /api/agent/rollout`, `POST /api/agent/rollout` | viewer / administrator | Состояние и включение поэтапной раскатки обновлений |
+| `GET /api/users`, `PUT /api/users/{id}/quota`, `GET/PUT /api/quotas/default`, `GET /api/me/quota` | administrator / viewer | Квоты пользователей и расход |
+| `GET/POST /api/notifications/channels`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`, `GET /api/notifications` | administrator | Каналы уведомлений и журнал доставки |
+
+**Подпись сообщений агента.** Если у агента есть ключ (выдаётся при регистрации в поле `signing_key`), запросы несут заголовки
+`X-LC-Timestamp`, `X-LC-Nonce`, `X-LC-Signature` (HMAC-SHA256 от метода, пути с запросом, времени, nonce и SHA-256 тела);
+ответы координатора подписаны (`X-LC-Signature`) и привязаны к nonce запроса. В режиме `LC_AGENT_SIGNING=required` запрос
+без верной подписи отклоняется кодом `401`. **Трассировка:** заголовок `traceparent` (W3C Trace Context); ответ на `lease`
+содержит `trace_id`, спаны агента передаются в поле `spans` запросов `progress/complete/fail`. Ответ `progress` содержит
+`duplicates` (ID уже загружены другим сервером) и `dedup` (дубликаты по SHA-256 с оригиналом на другом сервере).
 
 ## SSH-шлюз (WebSocket)
 

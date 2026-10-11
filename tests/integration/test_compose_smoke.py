@@ -120,3 +120,36 @@ def test_job_progresses_and_files_appear_without_duplicates(stack, tmp_path_fact
         assert int(listing.strip()) > 0
     total_files = sum(int(sh(*COMPOSE, "exec", "-T", f"agent-{n}", "sh", "-c", "find /data/videos -name 'video.mp4' | wc -l").strip()) for n in (1, 2, 3))
     assert total_files == len(done)                                                      # критерий 5: ровно по файлу на ID
+
+
+def test_two_coordinators_one_leader_failover_keeps_api_alive(stack, tmp_path_factory):
+    """Высокая доступность (раздел 24): два экземпляра, один лидер; лидер убит — API доступен, лидерство переходит ко второму."""
+    c = client(tmp_path_factory)
+    c.post("/api/auth/login", json={"username": "viewer", "password": creds("viewer")}).raise_for_status()
+    cl = wait(lambda: (lambda x: x if len([n for n in x["nodes"] if n["alive"]]) == 2 else None)(c.get("/api/cluster").json()),
+              timeout=120, what="два экземпляра координатора")
+    leaders = [n["node_id"] for n in cl["nodes"] if n["is_leader"]]
+    assert len(leaders) == 1
+    follower = next(n["node_id"] for n in cl["nodes"] if not n["is_leader"])
+    sh(*COMPOSE, "kill", leaders[0])
+    errors = 0
+    for _ in range(20):                                   # запросы через балансировщик не должны обрываться
+        try:
+            assert c.get("/api/health").status_code == 200
+        except Exception:  # noqa: BLE001
+            errors += 1
+        time.sleep(0.5)
+    assert errors <= 1
+    wait(lambda: any(n["node_id"] == follower and n["is_leader"] for n in c.get("/api/cluster").json()["nodes"]),
+         timeout=60, what="второй экземпляр стал лидером")
+    sh(*COMPOSE, "start", leaders[0])
+    wait(lambda: len([n for n in c.get("/api/cluster").json()["nodes"] if n["alive"]]) == 2, timeout=90, what="узел вернулся")
+
+
+def test_unsigned_agent_requests_are_rejected_by_the_stack(stack):
+    """Подписанные сообщения (раздел 24): запрос с верным токеном агента, но без подписи, отклоняется."""
+    script = ("import json,httpx;st=json.load(open('/home/downloader/state/state.json'));"
+              "r=httpx.post(st['coordinator']+'/api/workers/'+st['worker_id']+'/heartbeat',"
+              "headers={'Authorization':'Bearer '+st['token'],'X-Agent-Api':'1'},json={'agent_version':'1'},"
+              "verify='/home/downloader/ca.crt');print(r.status_code)")
+    assert sh(*COMPOSE, "exec", "-T", "agent-1", "python", "-c", script).strip() == "401"

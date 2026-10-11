@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from lc_common.schemas import HeartbeatReq, HeartbeatResp, RegisterReq, RegisterResp
 from lc_common.states import JobState
 from lc_coordinator import models as m
-from lc_coordinator.security import register_agent
+from lc_coordinator.security import register_agent, worker_signing_key
 from lc_coordinator.services import balancer
 from lc_coordinator.services.audit import audit, emit_event
 from lc_coordinator.services.desired import refresh_desired
@@ -25,7 +25,7 @@ def db_now(s: Session) -> datetime:
     return s.scalar(select(func.clock_timestamp()))
 
 
-def register(s: Session, req: RegisterReq, ip: str | None) -> RegisterResp:
+def register(s: Session, req: RegisterReq, ip: str | None, settings=None) -> RegisterResp:
     w = s.scalars(select(m.Worker).where(m.Worker.name == req.name).with_for_update()).first()
     if w is None:
         # единый ответ для «нет такого сервера» и «неверный токен» — не раскрываем состав серверов
@@ -39,8 +39,9 @@ def register(s: Session, req: RegisterReq, ip: str | None) -> RegisterResp:
     audit(s, user=None, actor=f"agent:{w.name}", action="agent.register", target_type="worker", target_id=w.id,
           ip=ip, details={"agent_version": req.agent_version})
     emit_event(s, op="agent.register", worker_id=w.id, message=f"агент {w.name} зарегистрирован", result="ok")
+    key = worker_signing_key(settings, w) if settings is not None else None
     return RegisterResp(worker_id=str(w.id), token=token, heartbeat_interval=HEARTBEAT_INTERVAL,
-                        lease_seconds=30)
+                        lease_seconds=30, signing_key=key.hex() if key else None)
 
 
 def _resources_with_free_gb(res: dict) -> dict:
@@ -52,7 +53,7 @@ def _resources_with_free_gb(res: dict) -> dict:
     return out
 
 
-def heartbeat(s: Session, w: m.Worker, req: HeartbeatReq, ip: str | None) -> HeartbeatResp:
+def heartbeat(s: Session, w: m.Worker, req: HeartbeatReq, ip: str | None, settings=None) -> HeartbeatResp:
     now = db_now(s)
     was_offline = w.status == "offline"
     res = {**(w.resources or {}), **_resources_with_free_gb(req.resources)}  # пустой блок не затирает прежние данные
@@ -60,12 +61,15 @@ def heartbeat(s: Session, w: m.Worker, req: HeartbeatReq, ip: str | None) -> Hea
     res["active_downloads"] = [d.model_dump() for d in req.active_downloads]
     res["metrics"] = req.metrics
     res["current_chunk_id"] = req.current_chunk_id
+    res["update_state"] = req.update_state
     prev_denied = (w.resources or {}).get("lease_denied")
     if prev_denied:
         res["lease_denied"] = prev_denied
     w.resources = res
     w.last_heartbeat_at = now
     w.agent_version = req.agent_version
+    if req.build_id:
+        w.build_id = req.build_id[:32]
     if req.addr or ip:
         if w.last_addr and (req.addr or ip) != w.last_addr:
             emit_event(s, op="worker.addr_changed", worker_id=w.id,
@@ -99,6 +103,12 @@ def heartbeat(s: Session, w: m.Worker, req: HeartbeatReq, ip: str | None) -> Hea
         job = s.get(m.Job, job_id)
         if job:
             desired["job_state"] = job.state
+    if settings is not None:       # автообновление: пакет предлагается только выбранному на раскатку серверу
+        from lc_coordinator.services import rollout
+
+        upd = rollout.update_for(s, w, worker_signing_key(settings, w))
+        if upd:
+            desired["update"] = upd
     return HeartbeatResp(config_version=w.config_version or 0, desired=desired, commands=commands,
                          heartbeat_interval=HEARTBEAT_INTERVAL)
 
@@ -116,6 +126,7 @@ def snapshot(s: Session, w: m.Worker) -> balancer.WorkerSnapshot:
         cpu=res.get("cpu_percent"), ram_pct=res.get("ram_pct"), free_disk_gb=res.get("free_disk_gb"),
         min_free_gb=w.min_free_space_gb or 0.0,
         active_downloads=len(res.get("active_downloads") or []),
+        queued_downloads=int(met.get("download_queue_size") or 0),
         window_requests=met.get("window_requests") or 0, window_errors=met.get("window_errors") or 0,
         disk_io_bps=(res.get("disk_read_bps") or 0) + (res.get("disk_write_bps") or 0) if res.get("disk_read_bps") is not None else None,
         net_bps=(res.get("net_in_bps") or 0) + (res.get("net_out_bps") or 0) if res.get("net_in_bps") is not None else None,
@@ -143,6 +154,7 @@ def worker_out(w: m.Worker, now: datetime | None = None, chunks: list[dict] | No
         "resources": {k: v for k, v in res.items() if k not in ("lease_denied",)},
         "lease_denied": res.get("lease_denied"),
         "current_chunks": chunks or [],
+        "build_id": w.build_id,
     }
 
 

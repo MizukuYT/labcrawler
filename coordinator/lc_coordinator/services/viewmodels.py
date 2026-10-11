@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from lc_common.progress import progress_ratio
 from lc_coordinator import models as m
 from lc_coordinator.services import alerts as alertsvc
+from lc_coordinator.services import forecast as forecastsvc
 from lc_coordinator.services import jobs as jobsvc
 from lc_coordinator.services import metrics as metricsvc
 from lc_coordinator.services.workers import db_now
@@ -23,6 +24,7 @@ def worker_vm(s: Session, w: m.Worker, now: datetime) -> dict:
     downloads = res.get("active_downloads") or []
     age = (now - w.last_heartbeat_at).total_seconds() if w.last_heartbeat_at else None
     ram_t, ram_u = res.get("ram_total"), res.get("ram_used")
+    fc = forecastsvc.for_worker(s, w, now)
     return {
         "id": str(w.id), "name": w.name, "host": w.host, "addr": w.last_addr, "status": w.status,
         "agent_version": w.agent_version, "heartbeat_age": age,
@@ -47,6 +49,8 @@ def worker_vm(s: Session, w: m.Worker, now: datetime) -> dict:
         "download_bps": met.get("download_bps") or sum((x.get("speed_bps") or 0) for x in downloads),
         "lease_denied": res.get("lease_denied"), "min_free_gb": w.min_free_space_gb,
         "http_status": met.get("http_status") or {},
+        "download_queue": met.get("download_queue_size"), "download_threads": met.get("download_threads"),
+        "check_queue": met.get("check_queue_size"), "build_id": w.build_id, "forecast": fc.to_dict() if fc else None,
     }
 
 

@@ -20,6 +20,8 @@
     <a href="/jobs" {% if page == 'jobs' %}class="active"{% endif %}>Задания</a>
     <a href="/items" {% if page == 'items' %}class="active"{% endif %}>Результаты</a>
     <a href="/logs" {% if page == 'logs' %}class="active"{% endif %}>Журнал</a>
+    <a href="/traces" {% if page == 'traces' %}class="active"{% endif %}>Трассировки</a>
+    {% if user.role >= Role.administrator %}<a href="/system" {% if page == 'system' %}class="active"{% endif %}>Система</a>{% endif %}
     {% if user.role >= Role.administrator %}<a href="/audit" {% if page == 'audit' %}class="active"{% endif %}>Аудит</a>{% endif %}
   </nav>
   <span class="who">{{ user.username }} · {{ user.role.name }}</span>

@@ -63,12 +63,15 @@ class Fleet:
             names = {w.id: w.name for w in s.query(m.Worker)}
             return Counter(names[c.leased_by] for c in s.query(m.RangeChunk) if c.leased_by)
 
-    async def spawn(self, name, hb=1.0):
+    async def spawn(self, name, hb=1.0, build_id=None, **cfg_kw):
         st = self.base / name
         cfg = AgentConfig(coordinator_url=self.live, name=name, state_dir=st / "state",
                           storage_path=(st / "storage").resolve(), enroll_token=self.tokens.get(name),
-                          heartbeat_override=hb, poll_idle_s=0.2, flush_interval_s=0.5)
+                          heartbeat_override=hb, poll_idle_s=0.2, flush_interval_s=0.5, **cfg_kw)
         r = AgentRunner(cfg, CoordinatorClient(self.live, max_wait=5))
+        r.exec_fn = lambda *a: None          # настоящий execve в тестах недопустим (заменил бы процесс pytest)
+        if build_id:
+            r.build_id = build_id
         await r.start()
         self.runners[name] = r
         return r

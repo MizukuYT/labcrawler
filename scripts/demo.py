@@ -109,7 +109,10 @@ class Demo:
     def s01(self):
         if not self.a.no_up:
             # чистый старт: тома агентов от прошлых прогонов содержат файлы с другим распределением ID
-            sh(*COMPOSE, "down", "-v", check=False, timeout=300)
+            from gen_secrets import ensure_secrets     # недостающие секреты (например, ключ подписи) создаются автоматически
+
+            ensure_secrets()
+            sh(*COMPOSE, "down", "-v", "--remove-orphans", check=False, timeout=300)
             sh(*COMPOSE, "up", "-d", "--build", timeout=1500)
         self.login()
         wait(lambda: self.c.get("/api/health").json()["status"] == "ok", 180)
@@ -213,7 +216,7 @@ class Demo:
 
     def s12(self):
         before = self.job_json()["stats"]["processed"]
-        sh(*COMPOSE, "restart", "coordinator")
+        sh(*COMPOSE, "restart", "coordinator-1", "coordinator-2")        # перезапуск ВСЕХ экземпляров: состояние берётся из БД
         wait(lambda: self.c.get("/api/health").json()["status"] == "ok", 120)
         wait(lambda: self.c.post("/api/auth/login", json={"username": "administrator", "password": "x"}) is not None, 5)
         self.login()

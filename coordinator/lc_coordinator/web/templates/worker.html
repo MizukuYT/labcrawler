@@ -4,5 +4,13 @@
 <h1>Сервер {{ w.name }}</h1>
 <p><a href="/workers">← все серверы</a>
 {% if user.role >= Role.administrator %} · <a href="/ssh/{{ w.id }}">SSH-терминал</a>{% endif %}</p>
+{% if user.role >= Role.administrator %}
+<div class="row">
+  <button data-post="/ui/workers/{{ w.id }}/check">Проверить доступность по SSH</button>
+  <button class="primary" data-post="/ui/workers/{{ w.id }}/deploy" data-confirm="Установить или обновить агента на сервере по SSH?">Установить / обновить агента</button>
+  <button class="danger" data-post="/ui/workers/{{ w.id }}/rotate-token" data-confirm="Отозвать токен агента? Агент перестанет работать, пока не зарегистрируется заново.">Ротация токена</button>
+</div>
+<pre id="tokens" class="mono card" hidden></pre>
+{% endif %}
 <div data-refresh="/ui/f/worker/{{ w.id }}" data-interval="3000"><p class="muted">Загрузка…</p></div>
 {% endblock %}

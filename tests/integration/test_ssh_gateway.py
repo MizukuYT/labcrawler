@@ -389,14 +389,15 @@ class FakeSftp:
 
 
 class FakeConn:
-    def __init__(self, fail_systemd=False):
+    def __init__(self, fail_systemd=False, build="b1"):
         self.cmds, self.puts, self.files, self.chmods, self.closed = [], [], {}, [], False
-        self.fail_systemd = fail_systemd
+        self.fail_systemd, self.build = fail_systemd, build
 
     async def run(self, cmd, check=False):
         self.cmds.append(cmd)
         code = 1 if (self.fail_systemd and "systemctl" in cmd) else 0
-        return SimpleNamespace(exit_status=code, stdout="ok\n")
+        out = self.build + "\n" if "local_build_id" in cmd else "ok\n"
+        return SimpleNamespace(exit_status=code, stdout=out, stderr="")
 
     def start_sftp_client(self):
         return FakeSftp(self)
@@ -413,39 +414,51 @@ class FakeConnector:
         return self.conn
 
 
-def test_deploy_never_puts_token_into_commands_and_quotes_input(tmp_path):
-    whl = tmp_path / "labcrawler-1.0.0-py3-none-any.whl"
-    whl.write_bytes(b"x")
-    conn = FakeConn()
+def test_deploy_never_puts_token_into_commands_and_quotes_input():
+    conn = FakeConn(build="b1")
     t = SshTarget("h", 22, "u", "/k", name="w")
     res = asyncio.run(deploy.install_or_update_agent(
-        FakeConnector(conn), t, wheel=whl, coordinator_url="https://coord:8443", agent_name="a;rm -rf /",
-        storage_path="/data/vid eos", enroll_token="SECRET-ENROLL-TOKEN"))
-    assert res.ok and conn.closed
+        FakeConnector(conn), t, bundle=b"TARGZ", build_id="b1", coordinator_url="https://coord:8443",
+        agent_name="a;rm -rf /", storage_path="/data/vid eos", enroll_token="SECRET-ENROLL-TOKEN", ca_pem="CERT",
+        requirements=("httpx>=0.27", "psutil>=6.0")))
+    assert res.ok and conn.closed and res.mode == "systemd" and res.build_id == "b1"
     assert not any("SECRET-ENROLL-TOKEN" in c for c in conn.cmds)            # токен только через SFTP
     assert conn.files["lc-agent/enroll.token"] == "SECRET-ENROLL-TOKEN"
-    assert ("lc-agent/enroll.token", 0o600) in conn.chmods
+    assert ("lc-agent/enroll.token", 0o600) in conn.chmods and ("lc-agent/run-agent.sh", 0o700) in conn.chmods
+    assert conn.files["lc-agent/app/bundle-b1.tar.gz"] == b"TARGZ" and conn.files["lc-agent/ca.crt"] == "CERT"
     assert any("'/data/vid eos'" in c for c in conn.cmds)                    # пути экранированы
+    script = conn.files["lc-agent/run-agent.sh"]
+    assert "'a;rm -rf /'" in script and "--storage '/data/vid eos'" in script and "SECRET-ENROLL-TOKEN" not in script
+    assert "--enroll-token-file" in script and "--ca-file" in script and script.startswith("#!/bin/sh")
     unit = conn.files[".config/systemd/user/lc-agent.service"]
     assert "NoNewPrivileges=true" in unit and "User=root" not in unit        # агент без root
-    assert conn.puts and conn.puts[0][1].endswith(whl.name)
     assert any("daemon-reload" in c for c in conn.cmds)
+    assert any("pip install" in c and "httpx>=0.27" in c for c in conn.cmds)
 
 
-def test_deploy_fallback_without_systemd_and_failure_reporting(tmp_path):
-    whl = tmp_path / "labcrawler-1.0.0-py3-none-any.whl"
-    whl.write_bytes(b"x")
-    conn = FakeConn(fail_systemd=True)
-    res = asyncio.run(deploy.install_or_update_agent(FakeConnector(conn), SshTarget("h", 22, "u", "/k"), wheel=whl,
-                                                     coordinator_url="https://c", agent_name="a", storage_path="/d",
-                                                     enroll_token=None))
-    assert res.ok and any(s.get("mode") == "nohup" for s in res.steps) and "lc-agent/enroll.token" not in conn.files
+def test_deploy_fallback_without_systemd_and_failure_reporting():
+    conn = FakeConn(fail_systemd=True, build="b2")
+    res = asyncio.run(deploy.install_or_update_agent(FakeConnector(conn), SshTarget("h", 22, "u", "/k"), bundle=b"x",
+                                                     build_id="b2", coordinator_url="https://c", agent_name="a",
+                                                     storage_path="/d", enroll_token=None))
+    assert res.ok and res.mode == "nohup" and any(s.get("mode") == "nohup" for s in res.steps)
+    assert "lc-agent/enroll.token" not in conn.files and "--enroll-token-file" not in conn.files["lc-agent/run-agent.sh"]
+    assert not any("pkill" in c for c in conn.cmds)                          # остановка по PID-файлу, а не по шаблону имени
+    assert any("agent.pid" in c for c in conn.cmds)
 
     class Boom(FakeConnector):
         async def connect(self, target):
             raise GatewayError("не удалось подключиться: TimeoutError")
 
-    res = asyncio.run(deploy.install_or_update_agent(Boom(None), SshTarget("h", 22, "u", "/k"), wheel=whl,
+    res = asyncio.run(deploy.install_or_update_agent(Boom(None), SshTarget("h", 22, "u", "/k"), bundle=b"x", build_id="b",
                                                      coordinator_url="https://c", agent_name="a", storage_path="/d",
                                                      enroll_token=None))
     assert not res.ok and "TimeoutError" in res.error
+
+
+def test_deploy_refuses_when_installed_code_does_not_match_the_build():
+    conn = FakeConn(build="DIFFERENT")
+    res = asyncio.run(deploy.install_or_update_agent(FakeConnector(conn), SshTarget("h", 22, "u", "/k"), bundle=b"x",
+                                                     build_id="b3", coordinator_url="https://c", agent_name="a",
+                                                     storage_path="/d", enroll_token=None))
+    assert not res.ok and "не совпала" in res.error and not any("systemctl" in c for c in conn.cmds)   # агент не запускался

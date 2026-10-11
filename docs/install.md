@@ -13,8 +13,10 @@ python scripts/gen_secrets.py                                       # секре
 docker compose -f deploy/compose.demo.yml up -d --build
 ```
 
-Поднимаются: PostgreSQL, одноразовые `migrate` и `bootstrap`, координатор, TLS-прокси Caddy, mock-сервис и три агента
-(`agent-1/2/3` с 4/8/16 потоками, каждый с `sshd` для демонстрации SSH-шлюза).
+Поднимаются: PostgreSQL, одноразовые `migrate` и `bootstrap`, **два экземпляра координатора** (`coordinator-1/2`, высокая
+доступность), TLS-балансировщик Caddy, mock-сервис и три агента (`agent-1/2/3` с 4/8/16 потоками, каждый с `sshd` для
+демонстрации SSH-шлюза). Профиль `advanced` добавляет резервный агент `agent-4`, «чистый» SSH-сервер `sshhost` и S3-хранилище `s3`
+(раздел 24): `LC_DEMO_PROFILE=advanced docker compose -f deploy/compose.demo.yml --profile advanced up -d --build`.
 
 * Интерфейс: **https://localhost:8443** (сертификат внутреннего УЦ Caddy; корневой сертификат:
   `docker compose -f deploy/compose.demo.yml exec caddy cat /data/caddy/pki/authorities/local/root.crt`).
@@ -31,7 +33,8 @@ docker compose -f deploy/compose.demo.yml up -d --build
 ### Демонстрационный сценарий
 
 `python scripts/demo.py` (подробности — [demo-failover.md](demo-failover.md)) проходит 14 шагов раздела 23 спецификации
-и печатает PASS/FAIL по каждому.
+и печатает PASS/FAIL по каждому. `python scripts/demo_advanced.py` проходит 15 шагов по дополнительным заданиям раздела 24
+(см. [advanced-features.md](advanced-features.md)).
 
 ## 2. Ручная установка (без контейнеров)
 
@@ -43,7 +46,7 @@ docker compose -f deploy/compose.demo.yml up -d --build
 5. Координатор за TLS-прокси (Caddy/nginx; WebSocket и заголовок `X-Forwarded-Proto: https` обязательны):
    ```bash
    export DATABASE_URL_FILE=/etc/lc/database_url LC_SESSION_SECRET_FILE=/etc/lc/session_secret \
-          LC_SSH_KNOWN_HOSTS=/etc/lc/known_hosts LC_PUBLIC_URL=https://lc.example.org LC_AGENT_DIST=/opt/lc/dist
+          LC_SSH_KNOWN_HOSTS=/etc/lc/known_hosts LC_PUBLIC_URL=https://lc.example.org LC_SIGNING_KEY_FILE=/etc/lc/signing_key
    python -m lc_coordinator.serve        # слушает 0.0.0.0:8000
    ```
 6. Агент на рабочем сервере (от **непривилегированного** пользователя):
@@ -52,7 +55,9 @@ docker compose -f deploy/compose.demo.yml up -d --build
             --storage /data/videos --enroll-token-file ~/lc-agent/enroll.token
    ```
    Токен регистрации выдаётся при создании сервера (одноразовый). Агент сохраняет свой токен в `state.json` (0600).
-   Можно ставить и обновлять агента из интерфейса по SSH (`POST /api/workers/{id}/deploy`, нужны `LC_AGENT_DIST` с wheel и `LC_PUBLIC_URL`).
+   Можно ставить и обновлять агента из интерфейса по SSH (`POST /api/workers/{id}/deploy`, нужен `LC_PUBLIC_URL`; при HTTPS с
+   внутренним УЦ — `LC_AGENT_CA_FILE`): координатор сам загружает пакет агента, создаёт virtualenv на сервере и запускает агента.
+   На сервере нужны только `sshd` и Python 3.10+ с `venv`; пользователь — непривилегированный.
 
 ### Переменные окружения координатора
 
@@ -64,8 +69,21 @@ docker compose -f deploy/compose.demo.yml up -d --build
 | `LC_SSH_INSECURE=1` | Только стенд: отключить проверку ключей хостов |
 | `LC_SSH_MAX_SESSION_S`, `LC_SSH_IDLE_S` | Срок и простой SSH-сессии (по умолчанию 900 и 300 с) |
 | `LC_INSECURE_COOKIES=1` | Только локальная отладка без TLS |
-| `LC_PUBLIC_URL`, `LC_AGENT_DIST` | Адрес для агентов и каталог с wheel для установки по SSH |
+| `LC_PUBLIC_URL` | Адрес координатора для агентов (для установки по SSH) |
+| `LC_AGENT_CA_FILE` | Сертификат УЦ, который кладётся на сервер при установке агента по SSH |
+| `LC_SIGNING_KEY_FILE` / `LC_SIGNING_KEY` | Мастер-секрет ключей подписи сообщений агентов (без него выводится из секрета сессий) |
+| `LC_AGENT_SIGNING` | `required` (по умолчанию) или `optional`: обязательность подписи служебных сообщений агента |
+| `LC_NODE_ID`, `LC_NODE_URL` | Имя экземпляра координатора (режим высокой доступности) |
+| `LC_TRACE_SAMPLE`, `LC_OTLP_ENDPOINT` | Доля трейсов (0…1) и адрес OTLP/HTTP-коллектора |
+| `LC_HOOK_ALLOWED_HOSTS` | Хосты, на которые разрешено обращаться хукам автомасштабирования (пусто — запрещены) |
 | `LC_BIND`, `LC_PORT`, `LC_FORWARDED_IPS`, `LC_LOG_LEVEL` | Сетевые параметры и уровень журнала |
+
+### Высокая доступность
+
+Запустите несколько экземпляров `python -m lc_coordinator.serve` с **одинаковыми** `DATABASE_URL_FILE`, `LC_SESSION_SECRET_FILE`,
+`LC_SIGNING_KEY_FILE` и разными `LC_NODE_ID` за балансировщиком (пример — `deploy/caddy/Caddyfile`: `least_conn`, проверки
+`/api/health`). Фоновые процессы выполняет автоматически выбранный лидер. Обновление — по одному экземпляру (скользящее): API всё
+время доступно. HA самой PostgreSQL обеспечивается отдельно (управляемая БД, Patroni и т. п.).
 
 ## 3. Обновление
 
@@ -73,7 +91,8 @@ docker compose -f deploy/compose.demo.yml up -d --build
 2. Резервная копия БД (`pg_dump`).
 3. Обновите координатор и выполните миграции (`lc-admin migrate`; миграции аддитивны и обратимы: `alembic downgrade`).
    Подтверждённый прогресс хранится в БД и **не теряется**; блоки в работе вернутся в очередь по истечении аренды (≤ 45 с).
-4. Обновите агентов: из интерфейса/API `deploy` по SSH либо вручную. Протокол совместим в пределах мажорной версии (`X-Agent-Api: 1`);
+4. Обновите агентов автоматически: «Система» → «Автоматическое обновление агентов» (поэтапно, с откатом при неудаче; см.
+   [advanced-features.md](advanced-features.md), п. 7) — либо из интерфейса/API `deploy` по SSH, либо вручную. Протокол совместим в пределах мажорной версии (`X-Agent-Api: 1`);
    агенты с другой версией получают предупреждение `agent_version_mismatch`. Рекомендуется обновлять агентов по одному:
    остановленный агент возвращает блоки с контрольными точками, задание не останавливается.
 

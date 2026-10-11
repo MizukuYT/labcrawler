@@ -74,9 +74,10 @@ from tests.conftest import _free_port
 class LiveCoord(str):
     """URL живого координатора (str) + управление процессом: остановка и повторный запуск на том же порту."""
 
-    def __new__(cls, port: int):
+    def __new__(cls, port: int, settings_kw: dict | None = None, app_kw: dict | None = None, bind: str = "127.0.0.1"):
         obj = super().__new__(cls, f"http://127.0.0.1:{port}")
-        obj.port, obj.server, obj.thread = port, None, None
+        obj.port, obj.server, obj.thread, obj.bind = port, None, None, bind
+        obj.settings_kw, obj.app_kw = dict(settings_kw or {}), dict(app_kw or {})
         return obj
 
     def start(self, fast_s: float = 0.5, alerts_s: float = 1.0):
@@ -85,9 +86,10 @@ class LiveCoord(str):
         from lc_coordinator.app import create_app
         from lc_coordinator.security import Settings
 
-        app = create_app(Settings(session_secret="test-secret", secure_cookies=True, balancer_ram_limit=100.0),
-                         fast_s=fast_s, alerts_s=alerts_s)
-        self.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=self.port, log_level="error",
+        kw = {"session_secret": "test-secret", "secure_cookies": True, "balancer_ram_limit": 100.0, **self.settings_kw}
+        app = create_app(Settings(**kw), fast_s=fast_s, alerts_s=alerts_s, **self.app_kw)
+        self.app = app
+        self.server = uvicorn.Server(uvicorn.Config(app, host=self.bind, port=self.port, log_level="error",
                                                     lifespan="on"))
         self.thread = threading.Thread(target=self.server.run, daemon=True)
         self.thread.start()
@@ -108,6 +110,15 @@ class LiveCoord(str):
 def live_coord(lc_app):
     """Реальный uvicorn с координатором (для агентов по HTTP); можно останавливать и перезапускать."""
     lc = LiveCoord(_free_port())
+    lc.start()
+    yield lc
+    lc.stop()
+
+
+@pytest.fixture()
+def live_coord_signed(lc_app):
+    """Координатор в режиме обязательной подписи служебных сообщений (signing_mode=required)."""
+    lc = LiveCoord(_free_port(), settings_kw={"signing_mode": "required"})
     lc.start()
     yield lc
     lc.stop()

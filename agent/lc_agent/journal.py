@@ -38,7 +38,52 @@ class Journal:
             "CREATE TABLE IF NOT EXISTS downloads (item_id INTEGER PRIMARY KEY, plan TEXT, meta TEXT,"
             " part_path TEXT, final_path TEXT, status TEXT, updated REAL, etag TEXT,"
             " bytes_ok INTEGER DEFAULT 0, sha TEXT)")
+        self._db.execute(      # индекс файлов по SHA-256 для локальной дедупликации (раздел 24)
+            "CREATE TABLE IF NOT EXISTS blobs (sha256 TEXT, size INTEGER, path TEXT, PRIMARY KEY (sha256, size))")
+        self._db.execute(      # очередь репликации: переживает перезапуск агента
+            "CREATE TABLE IF NOT EXISTS replication (item_id INTEGER PRIMARY KEY, job_id INTEGER, path TEXT,"
+            " state TEXT, attempts INTEGER DEFAULT 0, error TEXT, updated REAL)")
         self._db.commit()
+
+    # ------------------------------------------------------------- блобы (дедупликация)
+    def blob_get(self, sha256: str, size: int) -> str | None:
+        with self._lock:
+            r = self._db.execute("SELECT path FROM blobs WHERE sha256=? AND size=?", (sha256, size)).fetchone()
+        return r[0] if r else None
+
+    def blob_put(self, sha256: str, size: int, path: str) -> None:
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO blobs (sha256,size,path) VALUES (?,?,?)", (sha256, size, path))
+            self._db.commit()
+
+    def blob_remove(self, sha256: str, size: int) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM blobs WHERE sha256=? AND size=?", (sha256, size))
+            self._db.commit()
+
+    # ------------------------------------------------------------- очередь репликации
+    def repl_put(self, item_id: int, job_id: int, path: str) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO replication (item_id,job_id,path,state,updated) VALUES (?,?,?,'pending',?)"
+                " ON CONFLICT(item_id) DO UPDATE SET job_id=excluded.job_id, path=excluded.path, state='pending',"
+                " updated=excluded.updated", (item_id, job_id, path, time.time()))
+            self._db.commit()
+
+    def repl_set(self, item_id: int, state: str, error: str | None = None, bump: bool = False) -> None:
+        with self._lock:
+            self._db.execute("UPDATE replication SET state=?, error=?, attempts=attempts+?, updated=? WHERE item_id=?",
+                             (state, error, 1 if bump else 0, time.time(), item_id))
+            self._db.commit()
+
+    def repl_pending(self) -> list[tuple[int, int, str, int]]:
+        with self._lock:
+            return list(self._db.execute(
+                "SELECT item_id, job_id, path, attempts FROM replication WHERE state='pending' ORDER BY item_id"))
+
+    def repl_counts(self) -> dict[str, int]:
+        with self._lock:
+            return dict(self._db.execute("SELECT state, COUNT(*) FROM replication GROUP BY state"))
 
     def put(self, item_id: int, plan: dict, meta: dict, part_path: str, final_path: str,
             status: str = "downloading") -> None:

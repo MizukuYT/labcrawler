@@ -23,6 +23,8 @@ class AgentConfig:
     batch_size: int = 50
     agent_version: str = AGENT_VERSION
     heartbeat_override: float | None = None   # только для тестов/стенда
+    reconcile_delay_s: float = 20.0           # первая сверка файлов с координатором после старта
+    reconcile_interval_s: float = 90.0        # затем периодически
 
     @classmethod
     def from_args(cls, argv: list[str] | None = None) -> "AgentConfig":

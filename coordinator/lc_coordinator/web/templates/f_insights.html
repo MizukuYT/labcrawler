@@ -1,0 +1,42 @@
+{% set ac = ins.adaptive_chunks or {} %}
+<div class="grid wide">
+  <div class="card"><div class="k">Дедупликация по SHA-256 <span class="muted">(режим: {{ ins.dedup.mode or "link" }})</span></div>
+    <div class="v">{{ ins.dedup.duplicates | num_h }} <span class="s">дубликатов из {{ ins.dedup.files | num_h }}</span></div>
+    <div class="s">сэкономлено {{ ins.dedup.saved_bytes | bytes_h }} из {{ ins.dedup.bytes | bytes_h }}</div></div>
+  <div class="card"><div class="k">Репликация в объектное хранилище</div>
+    {% if ins.replication.config.enabled %}
+    <div class="v">{{ ins.replication.replicated | num_h }} <span class="s">из {{ ins.replication.files | num_h }} файлов</span></div>
+    <div class="s">{{ ins.replication.config.kind }} · {{ ins.replication.config.bucket or ins.replication.config.path }} · ожидают: {{ ins.replication.pending }} · ошибки: {{ ins.replication.errors }}</div>
+    {% else %}<div class="v">выключена</div><div class="s">включается блоком <span class="mono">replication</span> в конфигурации</div>{% endif %}</div>
+  <div class="card"><div class="k">Пропускная способность загрузок</div>
+    {% if ins.bandwidth %}
+    <div class="v">{{ ins.bandwidth.effective_mbps }} <span class="s">Мбит/с из {{ ins.bandwidth.limit_mbps }}{% if ins.bandwidth.auto %} · авто{% endif %}</span></div>
+    <div class="s">{% for n, v in ins.bandwidth.shares.items() | sort %}{{ n }}: {{ v }} Мбит/с{% if not loop.last %} · {% endif %}{% endfor %}</div>
+    {% else %}<div class="v">без ограничения</div><div class="s">потолок задаётся блоком <span class="mono">bandwidth</span></div>{% endif %}</div>
+  <div class="card"><div class="k">Автомасштабирование</div>
+    {% if ins.autoscale.config and ins.autoscale.config.enabled %}
+    <div class="v">{{ ins.autoscale.active }} <span class="s">активных · резерв {{ ins.autoscale.standby }}</span></div>
+    <div class="s">осталось {{ ins.autoscale.remaining_ids | num_h if ins.autoscale.remaining_ids is not none else "∞" }} ID · ETA {{ ins.autoscale.eta_s | dur_h }} · порог {{ ins.autoscale.config.scale_up_eta_s | int }} с</div>
+    {% else %}<div class="v">выключено</div>{% endif %}</div>
+  <div class="card"><div class="k">Адаптивные блоки</div>
+    <div class="v">{{ "включены" if ac.enabled else "выключены" }}</div>
+    <div class="s">{% if ac.enabled %}цель {{ ac.target_seconds | int }} с на блок{% else %}фиксированный размер блока{% endif %}</div></div>
+  {% if ins.limits and (ins.limits.max_total_bytes or ins.limits.max_files) %}
+  <div class="card"><div class="k">Квоты задания</div>
+    <div class="s">{% if ins.limits.max_total_bytes %}объём ≤ {{ ins.limits.max_total_bytes | bytes_h }}{% endif %} {% if ins.limits.max_files %}· файлов ≤ {{ ins.limits.max_files }}{% endif %}</div></div>
+  {% endif %}
+</div>
+<h3>Очереди проверки и загрузки по серверам</h3>
+<div class="scroll"><table>
+  <thead><tr><th>Сервер</th><th>Состояние</th><th class="num">Скорость, ID/с</th><th class="num">След. блок</th><th class="num">Очередь проверок</th><th class="num">Потоки проверок</th><th class="num">Очередь загрузок</th><th class="num">Потоки загрузок</th><th class="num">Старейшая, с</th><th class="num">Доля, Мбит/с</th></tr></thead>
+  <tbody>
+  {% for w in ins.workers %}
+    <tr><td>{{ w.name }}{% if w.standby %} <span class="badge">резерв</span>{% endif %}</td>
+      <td><span class="badge {{ w.status }}">{{ w.status }}</span>{% if not w.enabled %} <span class="muted">отключён</span>{% endif %}</td>
+      <td class="num">{{ w.rate_ids_s | num_h(1) }}</td><td class="num">{{ w.next_chunk_size }}</td>
+      <td class="num">{{ w.check_queue if w.check_queue is not none else "—" }}</td><td class="num">{{ w.check_threads or "—" }}</td>
+      <td class="num">{{ w.download_queue if w.download_queue is not none else "—" }}</td><td class="num">{{ w.download_threads or "—" }}</td>
+      <td class="num">{{ w.download_queue_oldest_s | num_h(1) }}</td><td class="num">{{ w.bandwidth_mbps if w.bandwidth_mbps is not none else "—" }}</td></tr>
+  {% else %}<tr><td colspan="10" class="muted">серверы не добавлены</td></tr>{% endfor %}
+  </tbody>
+</table></div>

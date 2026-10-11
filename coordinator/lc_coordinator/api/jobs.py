@@ -48,6 +48,9 @@ class LiveReq(BaseModel):
     download_rate_limit_rps: float | None = None
     max_connections: int | None = None
     worker_rate_limits: dict[str, float | None] | None = None
+    download_threads: dict[str, int] | None = None
+    bandwidth_limit_mbps: float | None = None
+    bandwidth_auto: bool | None = None
 
 
 class ServerEnabledReq(BaseModel):
@@ -69,7 +72,7 @@ def _parse_cfg(req: JobCreateReq) -> JobConfig:
 @router.post("", status_code=201)
 def create_job(req: JobCreateReq, request: Request, user: CurrentUser = Depends(operator), s: Session = Depends(get_session)):
     cfg = _parse_cfg(req)
-    job, tokens = svc.create_job(s, cfg, user, req.name, ip_of(request))
+    job, tokens = _wrap(lambda: svc.create_job(s, cfg, user, req.name, ip_of(request)))
     s.commit()
     out = svc.job_out(s, job)
     out["enrollment_tokens"] = tokens  # показываются один раз

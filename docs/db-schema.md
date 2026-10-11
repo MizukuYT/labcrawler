@@ -15,21 +15,29 @@
 ```mermaid
 erDiagram
     downloads ||--o{ files : "download_id"
+    files ||--o{ files : "dedup_of"
     items ||--o{ downloads : "item_id"
     items ||--o{ media_metadata : "item_id"
     jobs ||--o{ items : "job_id"
     jobs ||--o{ job_workers : "job_id"
     jobs ||--o{ range_chunks : "job_id"
+    notification_channels ||--o{ notifications : "channel_id"
     range_chunks ||--o{ items : "chunk_id"
     roles ||--o{ user_roles : "role_id"
     users ||--o{ audit_log : "user_id"
     users ||--o{ jobs : "created_by"
+    users ||--o{ user_quotas : "user_id"
     users ||--o{ user_roles : "user_id"
     workers ||--o{ downloads : "worker_id"
     workers ||--o{ items : "worker_id"
     workers ||--o{ job_workers : "worker_id"
     workers ||--o{ range_chunks : "leased_by"
     workers ||--o{ worker_metrics : "worker_id"
+    app_settings {
+        VARCHAR key PK
+        JSONB value
+        DATETIME updated_at
+    }
     audit_log {
         BIGINT id PK
         DATETIME ts
@@ -40,6 +48,15 @@ erDiagram
         VARCHAR target_id
         VARCHAR ip
         JSONB details
+    }
+    coordinator_nodes {
+        VARCHAR node_id PK
+        VARCHAR url
+        VARCHAR version
+        DATETIME started_at
+        DATETIME last_seen
+        BOOLEAN is_leader
+        DATETIME leader_since
     }
     downloads {
         BIGINT id PK
@@ -78,6 +95,11 @@ erDiagram
         VARCHAR checksum
         VARCHAR server_name
         DATETIME downloaded_at
+        BIGINT dedup_of FK
+        TEXT replica_uri
+        VARCHAR replica_etag
+        DATETIME replicated_at
+        VARCHAR replica_error
     }
     items {
         BIGINT id PK
@@ -98,6 +120,9 @@ erDiagram
         INTEGER threads
         FLOAT rate_limit_rps
         BOOLEAN enabled
+        BOOLEAN standby
+        INTEGER download_threads
+        FLOAT bandwidth_bps
         DATETIME added_at
     }
     jobs {
@@ -130,6 +155,30 @@ erDiagram
         DATETIME discovered_at
         JSONB extra
     }
+    notification_channels {
+        INTEGER id PK
+        VARCHAR name
+        VARCHAR kind
+        JSONB config
+        VARCHAR min_level
+        JSONB ops
+        BOOLEAN enabled
+        DATETIME created_at
+    }
+    notifications {
+        BIGINT id PK
+        INTEGER channel_id FK
+        BIGINT event_id
+        VARCHAR subject
+        TEXT body
+        VARCHAR level
+        VARCHAR status
+        INTEGER attempts
+        VARCHAR last_error
+        DATETIME created_at
+        DATETIME next_try_at
+        DATETIME sent_at
+    }
     range_chunks {
         INTEGER id PK
         INTEGER job_id FK
@@ -142,12 +191,37 @@ erDiagram
         DATETIME lease_expires_at
         INTEGER attempt
         JSONB retry_ids
+        VARCHAR trace_id
         DATETIME created_at
         DATETIME updated_at
     }
     roles {
         INTEGER id PK
         VARCHAR name
+    }
+    trace_spans {
+        BIGINT id PK
+        VARCHAR trace_id
+        VARCHAR span_id
+        VARCHAR parent_id
+        VARCHAR name
+        VARCHAR service
+        UUID worker_id
+        INTEGER job_id
+        INTEGER chunk_id
+        DATETIME started_at
+        FLOAT duration_ms
+        VARCHAR status
+        JSONB attrs
+    }
+    user_quotas {
+        INTEGER user_id PK,FK
+        INTEGER max_active_jobs
+        INTEGER max_running_jobs
+        BIGINT max_ids_per_job
+        INTEGER max_servers_per_job
+        BIGINT max_total_bytes
+        DATETIME updated_at
     }
     user_roles {
         INTEGER user_id PK,FK
@@ -207,6 +281,7 @@ erDiagram
         FLOAT rate_limit_rps
         VARCHAR status
         VARCHAR agent_version
+        VARCHAR build_id
         VARCHAR enroll_token_hash
         VARCHAR token_hash
         VARCHAR last_addr
@@ -220,6 +295,14 @@ erDiagram
 ```
 
 ## Таблицы
+
+### `app_settings`
+
+| Колонка | Тип | Null | Ключ / ссылка |
+|---|---|---|---|
+| `key` | VARCHAR | нет | PK |
+| `value` | JSONB | нет |  |
+| `updated_at` | DATETIME | нет |  |
 
 ### `audit_log`
 
@@ -236,6 +319,18 @@ erDiagram
 | `details` | JSONB | да |  |
 
 Ограничения и индексы: INDEX `ix_audit_ts` (ts)
+
+### `coordinator_nodes`
+
+| Колонка | Тип | Null | Ключ / ссылка |
+|---|---|---|---|
+| `node_id` | VARCHAR | нет | PK |
+| `url` | VARCHAR | да |  |
+| `version` | VARCHAR | да |  |
+| `started_at` | DATETIME | нет |  |
+| `last_seen` | DATETIME | нет |  |
+| `is_leader` | BOOLEAN | нет |  |
+| `leader_since` | DATETIME | да |  |
 
 ### `downloads`
 
@@ -287,8 +382,13 @@ erDiagram
 | `checksum` | VARCHAR | да |  |
 | `server_name` | VARCHAR | да |  |
 | `downloaded_at` | DATETIME | да |  |
+| `dedup_of` | BIGINT | да | → files.id |
+| `replica_uri` | TEXT | да |  |
+| `replica_etag` | VARCHAR | да |  |
+| `replicated_at` | DATETIME | да |  |
+| `replica_error` | VARCHAR | да |  |
 
-Ограничения и индексы: UNIQUE `uq_files_download_path` (download_id, storage_path)
+Ограничения и индексы: UNIQUE `uq_files_download_path` (download_id, storage_path); INDEX `ix_files_checksum` (checksum, size)
 
 ### `items`
 
@@ -317,6 +417,9 @@ erDiagram
 | `threads` | INTEGER | да |  |
 | `rate_limit_rps` | FLOAT | да |  |
 | `enabled` | BOOLEAN | нет |  |
+| `standby` | BOOLEAN | нет |  |
+| `download_threads` | INTEGER | да |  |
+| `bandwidth_bps` | FLOAT | да |  |
 | `added_at` | DATETIME | нет |  |
 
 ### `jobs`
@@ -359,6 +462,40 @@ erDiagram
 
 Ограничения и индексы: UNIQUE `None` (item_id)
 
+### `notification_channels`
+
+| Колонка | Тип | Null | Ключ / ссылка |
+|---|---|---|---|
+| `id` | INTEGER | нет | PK |
+| `name` | VARCHAR | нет |  |
+| `kind` | VARCHAR | нет |  |
+| `config` | JSONB | нет |  |
+| `min_level` | VARCHAR | нет |  |
+| `ops` | JSONB | да |  |
+| `enabled` | BOOLEAN | нет |  |
+| `created_at` | DATETIME | нет |  |
+
+Ограничения и индексы: UNIQUE `None` (name); CHECK `ck_channels_kind`
+
+### `notifications`
+
+| Колонка | Тип | Null | Ключ / ссылка |
+|---|---|---|---|
+| `id` | BIGINT | нет | PK |
+| `channel_id` | INTEGER | нет | → notification_channels.id |
+| `event_id` | BIGINT | да |  |
+| `subject` | VARCHAR | нет |  |
+| `body` | TEXT | нет |  |
+| `level` | VARCHAR | нет |  |
+| `status` | VARCHAR | нет |  |
+| `attempts` | INTEGER | нет |  |
+| `last_error` | VARCHAR | да |  |
+| `created_at` | DATETIME | нет |  |
+| `next_try_at` | DATETIME | нет |  |
+| `sent_at` | DATETIME | да |  |
+
+Ограничения и индексы: UNIQUE `uq_notifications_channel_event` (channel_id, event_id); INDEX `ix_notifications_status` (status, next_try_at)
+
 ### `range_chunks`
 
 | Колонка | Тип | Null | Ключ / ссылка |
@@ -374,6 +511,7 @@ erDiagram
 | `lease_expires_at` | DATETIME | да |  |
 | `attempt` | INTEGER | нет |  |
 | `retry_ids` | JSONB | да |  |
+| `trace_id` | VARCHAR | да |  |
 | `created_at` | DATETIME | нет |  |
 | `updated_at` | DATETIME | нет |  |
 
@@ -387,6 +525,38 @@ erDiagram
 | `name` | VARCHAR | нет |  |
 
 Ограничения и индексы: UNIQUE `None` (name)
+
+### `trace_spans`
+
+| Колонка | Тип | Null | Ключ / ссылка |
+|---|---|---|---|
+| `id` | BIGINT | нет | PK |
+| `trace_id` | VARCHAR | нет |  |
+| `span_id` | VARCHAR | нет |  |
+| `parent_id` | VARCHAR | да |  |
+| `name` | VARCHAR | нет |  |
+| `service` | VARCHAR | нет |  |
+| `worker_id` | UUID | да |  |
+| `job_id` | INTEGER | да |  |
+| `chunk_id` | INTEGER | да |  |
+| `started_at` | DATETIME | нет |  |
+| `duration_ms` | FLOAT | да |  |
+| `status` | VARCHAR | нет |  |
+| `attrs` | JSONB | да |  |
+
+Ограничения и индексы: UNIQUE `uq_spans_trace_span` (trace_id, span_id); INDEX `ix_spans_chunk` (chunk_id); INDEX `ix_spans_started` (started_at); INDEX `ix_spans_trace` (trace_id)
+
+### `user_quotas`
+
+| Колонка | Тип | Null | Ключ / ссылка |
+|---|---|---|---|
+| `user_id` | INTEGER | нет | PK → users.id |
+| `max_active_jobs` | INTEGER | да |  |
+| `max_running_jobs` | INTEGER | да |  |
+| `max_ids_per_job` | BIGINT | да |  |
+| `max_servers_per_job` | INTEGER | да |  |
+| `max_total_bytes` | BIGINT | да |  |
+| `updated_at` | DATETIME | нет |  |
 
 ### `user_roles`
 
@@ -462,6 +632,7 @@ erDiagram
 | `rate_limit_rps` | FLOAT | да |  |
 | `status` | VARCHAR | нет |  |
 | `agent_version` | VARCHAR | да |  |
+| `build_id` | VARCHAR | да |  |
 | `enroll_token_hash` | VARCHAR | да |  |
 | `token_hash` | VARCHAR | да |  |
 | `last_addr` | VARCHAR | да |  |

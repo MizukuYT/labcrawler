@@ -1,13 +1,44 @@
-# Демонстрационный стенд: PostgreSQL, миграции, координатор за TLS (Caddy), mock-сервис и три агента (4/8/16 потоков).
+# Демонстрационный стенд: PostgreSQL, миграции, ДВА координатора за балансировщиком с TLS (Caddy), mock-сервис и три агента
+# (4/8/16 потоков). Профиль advanced (LC_DEMO_PROFILE=advanced) добавляет возможности раздела 24: резервный агент
+# agent-4, «чистый» SSH-сервер sshhost (агент ставится по SSH), объектное хранилище s3.
 #   python scripts/gen_secrets.py
 #   docker compose -f deploy/compose.demo.yml up -d --build
 #   https://localhost:8443   (сертификат внутреннего УЦ Caddy; пароли: docker compose ... cp, см. docs/install.md)
+#   LC_DEMO_PROFILE=advanced docker compose -f deploy/compose.demo.yml --profile advanced up -d --build
 name: labcrawler
 
 x-app: &app
   build: { context: .., dockerfile: deploy/Dockerfile, target: app }
   image: labcrawler/app:1.0.0
   restart: unless-stopped
+
+x-coordinator: &coordinator
+  <<: *app
+  image: ${LC_COORD_IMAGE:-labcrawler/app:1.0.0}          # демонстрация автообновления: координаторы можно пересобрать отдельно от агентов
+  command: ["python", "-m", "lc_coordinator.serve"]
+  environment: &coordinator-env
+    DATABASE_URL_FILE: /run/secrets/database_url
+    LC_SESSION_SECRET_FILE: /run/secrets/session_secret
+    LC_SIGNING_KEY_FILE: /run/secrets/signing_key        # мастер-секрет подписи сообщений агентов
+    LC_AGENT_SIGNING: required                           # агенты без подписи отклоняются
+    LC_SSH_KNOWN_HOSTS: /run/secrets/known_hosts
+    LC_PUBLIC_URL: https://coordinator-tls
+    LC_AGENT_CA_FILE: /ca/root.crt                       # сертификат УЦ Caddy: кладётся на сервер при установке агента по SSH
+    LC_HOOK_ALLOWED_HOSTS: mock
+    LC_FORWARDED_IPS: "*"
+  secrets:
+    - database_url
+    - session_secret
+    - signing_key
+    - known_hosts
+    - source: worker_key
+      target: worker-key
+      mode: 0400
+  volumes:
+    - ca_public:/ca:ro
+  networks: [db, backend]
+  depends_on:
+    bootstrap: { condition: service_completed_successfully }
 
 services:
   postgres:
@@ -40,31 +71,24 @@ services:
     restart: "no"
     user: "0:0"
     command: ["python", "-m", "lc_coordinator.cli", "bootstrap-demo", "--agents", "3", "--ids", "5000", "--out-dir", "/demo"]
-    environment: { DATABASE_URL_FILE: /run/secrets/database_url }
+    environment:
+      DATABASE_URL_FILE: /run/secrets/database_url
+      LC_DEMO_PROFILE: ${LC_DEMO_PROFILE:-basic}
     secrets: [database_url]
     volumes: [demo:/demo]
     networks: [db]
     depends_on: { migrate: { condition: service_completed_successfully } }
 
-  coordinator:
-    <<: *app
-    command: ["python", "-m", "lc_coordinator.serve"]
-    environment:
-      DATABASE_URL_FILE: /run/secrets/database_url
-      LC_SESSION_SECRET_FILE: /run/secrets/session_secret
-      LC_SSH_KNOWN_HOSTS: /run/secrets/known_hosts
-      LC_PUBLIC_URL: https://coordinator-tls
-      LC_FORWARDED_IPS: "*"
-    secrets:
-      - database_url
-      - session_secret
-      - known_hosts
-      - source: worker_key
-        target: worker-key
-        mode: 0400
-    networks: [db, backend]
-    depends_on:
-      bootstrap: { condition: service_completed_successfully }
+  # два экземпляра координатора: API без состояния, фоновыми процессами управляет один лидер (advisory-блокировка PostgreSQL)
+  coordinator-1:
+    <<: *coordinator
+    hostname: coordinator-1
+    environment: { <<: *coordinator-env, LC_NODE_ID: coordinator-1 }
+
+  coordinator-2:
+    <<: *coordinator
+    hostname: coordinator-2
+    environment: { <<: *coordinator-env, LC_NODE_ID: coordinator-2 }
 
   caddy:
     image: caddy:2
@@ -76,11 +100,22 @@ services:
     networks:
       frontend: {}
       backend: { aliases: [coordinator-tls] }
-    depends_on: [coordinator]
+    depends_on: [coordinator-1, coordinator-2]
+
+  # публикует ОТКРЫТЫЙ корневой сертификат Caddy (без закрытых ключей) для непривилегированных контейнеров
+  ca-publisher:
+    image: caddy:2
+    restart: unless-stopped
+    entrypoint: ["sh", "-c", "while [ ! -s /data/caddy/pki/authorities/local/root.crt ]; do sleep 1; done; cp /data/caddy/pki/authorities/local/root.crt /public/root.crt; chmod 644 /public/root.crt; exec tail -f /dev/null"]
+    volumes:
+      - caddy_data:/data:ro
+      - ca_public:/public
+    networks: [backend]
 
   mock:
     <<: *app
     command: ["uvicorn", "lc_mock.server:app", "--host", "0.0.0.0", "--port", "9000", "--log-level", "warning"]
+    environment: { LC_MOCK_SMTP_PORT: "1025" }           # + приёмники уведомлений: webhook, Telegram, SMTP-ловушка
     networks: [backend, frontend]
     ports: ["9000:9000"]
 
@@ -94,7 +129,7 @@ services:
       LC_AGENT_NAME: agent-1
       LC_ENROLL_TOKEN_FILE: /demo/enroll/agent-1.token
       LC_CA_FILE: /caddy-data/caddy/pki/authorities/local/root.crt
-    secrets: [authorized_keys, ssh_host_ed25519_key]
+    secrets: [authorized_keys, ssh_host_ed25519_key, s3_access, s3_secret]
     volumes:
       - demo:/demo:ro
       - caddy_data:/caddy-data:ro
@@ -131,18 +166,72 @@ services:
       - agent3_data:/data/videos
       - agent3_state:/home/downloader/state
 
+  # ---- профиль advanced (раздел 24) ----
+
+  # резервный агент: зарегистрирован и ждёт; автомасштабирование подключает его, когда оставшееся время слишком велико
+  agent-4:
+    <<: *agent
+    profiles: [advanced]
+    hostname: agent-4
+    environment:
+      LC_COORDINATOR_URL: https://coordinator-tls
+      LC_AGENT_NAME: agent-4
+      LC_ENROLL_TOKEN_FILE: /demo/enroll/agent-4.token
+      LC_CA_FILE: /caddy-data/caddy/pki/authorities/local/root.crt
+    volumes:
+      - demo:/demo:ro
+      - caddy_data:/caddy-data:ro
+      - agent4_data:/data/videos
+      - agent4_state:/home/downloader/state
+
+  # «чистый» сервер: только sshd и Python. Агента на нём нет — координатор ставит его сам по SSH (кнопка в интерфейсе)
+  sshhost:
+    build: { context: .., dockerfile: deploy/Dockerfile, target: sshhost }
+    image: labcrawler/sshhost:1.0.0
+    profiles: [advanced]
+    restart: unless-stopped
+    hostname: sshhost
+    secrets: [authorized_keys, ssh_host_ed25519_key]
+    volumes: [sshhost_home:/home/downloader, sshhost_data:/data/videos]
+    networks: [backend, frontend]                         # frontend нужен только для установки зависимостей агента из PyPI
+
+  # S3-совместимое объектное хранилище для репликации файлов (бакет lc-archive создаётся скриптом демонстрации)
+  s3:
+    image: adobe/s3mock
+    profiles: [advanced]
+    restart: unless-stopped
+    networks: [backend, frontend]                          # frontend — чтобы порт 9090 был доступен с хоста (скрипт демонстрации)
+    ports: ["9090:9090"]
+
 networks:
-  db: { internal: true }          # БД доступна только координатору
+  db: { internal: true }          # БД доступна только координаторам
   backend: { internal: true }     # агенты не имеют выхода в интернет: только координатор и целевой сервис (mock)
   frontend: {}
 
-volumes: { pgdata: {}, caddy_data: {}, demo: {}, agent1_data: {}, agent2_data: {}, agent3_data: {}, agent1_state: {}, agent2_state: {}, agent3_state: {} }
+volumes:
+  pgdata: {}
+  caddy_data: {}
+  ca_public: {}
+  demo: {}
+  agent1_data: {}
+  agent2_data: {}
+  agent3_data: {}
+  agent4_data: {}
+  agent1_state: {}
+  agent2_state: {}
+  agent3_state: {}
+  agent4_state: {}
+  sshhost_home: {}
+  sshhost_data: {}
 
 secrets:
   db_password: { file: ../secrets/db_password }
   database_url: { file: ../secrets/database_url }
   session_secret: { file: ../secrets/session_secret }
+  signing_key: { file: ../secrets/signing_key }
   worker_key: { file: ../secrets/worker-key }
   known_hosts: { file: ../secrets/known_hosts }
   authorized_keys: { file: ../secrets/authorized_keys }
   ssh_host_ed25519_key: { file: ../secrets/ssh_host_ed25519_key }
+  s3_access: { file: ../secrets/s3_access }
+  s3_secret: { file: ../secrets/s3_secret }

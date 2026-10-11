@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import random
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -18,8 +19,10 @@ from sqlalchemy.orm import Session
 from lc_common.chunks import next_chunk
 from lc_common.ranges import IdRange
 from lc_common.schemas import LeasedChunk
+from lc_common.tracing import new_trace_id
 from lc_common.states import JobState
 from lc_coordinator import models as m
+from lc_coordinator.services import adaptive
 from lc_coordinator.services import jobs as jobsvc
 from lc_coordinator.services.audit import emit_event
 from lc_coordinator.services.desired import compute_desired
@@ -56,19 +59,21 @@ def _to_lease(s: Session, ch: m.RangeChunk, job: m.Job, w: m.Worker) -> LeasedCh
     return LeasedChunk(
         chunk_id=ch.id, job_id=ch.job_id, range_start=ch.range_start, range_end=ch.range_end, next_id=ch.next_id,
         attempt=ch.attempt, leased_at=ch.leased_at, lease_expires_at=ch.lease_expires_at, retry_ids=ch.retry_ids,
-        done_ids=done_ids, desired=compute_desired(s, job, w),
+        trace_id=ch.trace_id, done_ids=done_ids, desired=compute_desired(s, job, w),
     )
 
 
-def _claim(ch: m.RangeChunk, w: m.Worker, now: datetime, lease_s: int, bump_attempt: bool) -> None:
+def _claim(ch: m.RangeChunk, w: m.Worker, now: datetime, lease_s: int, bump_attempt: bool,
+           trace_sample: float = 1.0) -> None:
     ch.status, ch.leased_by = "leased", w.id
+    ch.trace_id = new_trace_id() if (trace_sample >= 1.0 or random.random() < trace_sample) else None   # трейс на аренду
     ch.leased_at, ch.lease_expires_at = now, now + timedelta(seconds=lease_s)
     if bump_attempt:
         ch.attempt += 1
 
 
 def lease(s: Session, worker_id: uuid.UUID, now: datetime | None = None,
-          gate: Callable[[m.Worker], None] | None = None) -> LeasedChunk | None:
+          gate: Callable[[m.Worker], None] | None = None, trace_sample: float = 1.0) -> LeasedChunk | None:
     """Выдать воркеру следующий блок. gate(worker) может бросить LeaseDenied (балансировщик)."""
     w = s.get(m.Worker, worker_id)
     if w is None or w.status == "disabled":
@@ -98,18 +103,18 @@ def lease(s: Session, worker_id: uuid.UUID, now: datetime | None = None,
             if stolen:
                 emit_event(s, level="WARNING", op="lease.expired", job_id=jid, chunk_id=ch.id, worker_id=ch.leased_by,
                            message=f"аренда блока {ch.id} истекла, передаём {w.name}", result="reassigned")
-            _claim(ch, w, now, job.lease_seconds, bump_attempt=True if stolen else False)
+            _claim(ch, w, now, job.lease_seconds, bump_attempt=True if stolen else False, trace_sample=trace_sample)
             if not stolen:
                 ch.attempt = max(ch.attempt, 1)
             s.flush()
             return _to_lease(s, ch, job, w)
         # 2. новый блок от курсора
         rng = IdRange(job.range_start, job.range_end)
-        nxt = next_chunk(rng, job.chunk_size, job.next_start - 1)
+        nxt = next_chunk(rng, adaptive.chunk_size_for(s, job, w), job.next_start - 1)
         if nxt is not None and not _limit_reached(s, job, nxt[0]):
             ch = m.RangeChunk(job_id=jid, range_start=nxt[0], range_end=nxt[1], next_id=nxt[0], attempt=1)
             s.add(ch)
-            _claim(ch, w, now, job.lease_seconds, bump_attempt=False)
+            _claim(ch, w, now, job.lease_seconds, bump_attempt=False, trace_sample=trace_sample)
             job.next_start = nxt[1] + 1
             s.flush()
             return _to_lease(s, ch, job, w)

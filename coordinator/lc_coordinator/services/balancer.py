@@ -22,6 +22,7 @@ class WorkerSnapshot:
     window_errors: int = 0
     disk_io_bps: float | None = None
     net_bps: float | None = None
+    queued_downloads: int = 0           # длина очереди загрузок на агенте (отдельная от очереди проверок)
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,7 @@ class Policy:
     error_ratio: float = 0.5
     min_requests_for_errors: int = 20
     max_active_downloads: int | None = None
+    max_queued_downloads: int | None = None    # backpressure: очередь загрузок не должна расти бесконечно
     disk_io_limit_bps: float | None = None
     net_limit_bps: float | None = None
 
@@ -52,6 +54,8 @@ def can_lease(s: WorkerSnapshot, p: Policy = Policy()) -> Decision:
     if s.window_requests >= p.min_requests_for_errors and s.window_errors / s.window_requests > p.error_ratio:
         return Decision(False, "error_storm")
     if p.max_active_downloads is not None and s.active_downloads >= p.max_active_downloads:
+        return Decision(False, "download_backlog")
+    if p.max_queued_downloads is not None and s.queued_downloads >= p.max_queued_downloads:
         return Decision(False, "download_backlog")
     if p.disk_io_limit_bps is not None and s.disk_io_bps is not None and s.disk_io_bps > p.disk_io_limit_bps:
         return Decision(False, "disk_io")

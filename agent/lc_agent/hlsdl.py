@@ -207,6 +207,7 @@ async def _download_track(track: hls.TrackPlan, part: Path, start_idx: int, h, h
                 if free_fn(d) < reserve:
                     raise DiskLow("свободное место опустилось ниже резерва")
                 body = await _fetch_chunk(client, url, start, end, cfg, limiters, hosts, sleep, rng)
+                await limiters.bandwidth.throttle(len(body))
                 f.write(body)
                 h.update(body)
                 size += len(body)

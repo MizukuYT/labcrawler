@@ -8,12 +8,13 @@ from sqlalchemy.orm import Session
 
 from lc_common.states import JobState
 from lc_coordinator import models as m
+from lc_coordinator.services import forecast as forecastsvc
 from lc_coordinator.services.audit import emit_event
 from lc_coordinator.services.workers import COORDINATOR_VERSION, HEARTBEAT_INTERVAL, db_now
 
 ALERT_CODES = (
     "worker_unreachable", "heartbeat_lost", "low_disk", "high_cpu_ram", "error_rate", "many_429",
-    "job_stalled", "speed_drop", "agent_version_mismatch", "parse_error_rate",
+    "job_stalled", "speed_drop", "agent_version_mismatch", "parse_error_rate", "disk_forecast",
 )
 
 
@@ -72,6 +73,13 @@ def evaluate(s: Session, now: datetime | None = None) -> int:
         changed += _set(s, "low_disk", w.name, free_gb is not None and free_gb < (w.min_free_space_gb or 0),
                         f"{w.name}: свободного места {free_gb if free_gb is None else round(free_gb, 1)} ГБ < порога "
                         f"{w.min_free_space_gb} ГБ", worker_id=w.id)
+        fc = forecastsvc.for_worker(s, w, now)
+        eta = fc.eta_reserve_s if fc else None
+        changed += _set(s, "disk_forecast", w.name, forecastsvc.should_alert(fc),
+                        f"{w.name}: по прогнозу резерв свободного места будет исчерпан через "
+                        f"{'—' if eta is None else str(int(eta // 60)) + ' мин'} "
+                        f"(расход {abs(fc.slope_bps) / 1048576:.1f} МБ/с)" if fc else f"{w.name}: прогноз заполнения диска",
+                        worker_id=w.id)
         cpu, ram = res.get("cpu_percent"), res.get("ram_pct")
         changed += _set(s, "high_cpu_ram", w.name, (cpu or 0) > 90 or (ram or 0) > 90,
                         f"{w.name}: высокая загрузка CPU/RAM (cpu={cpu}, ram={ram})", worker_id=w.id)

@@ -27,6 +27,8 @@ class ServerCfg(_Strict):
     storage_path: str = Field(min_length=1, max_length=512)
     min_free_space_gb: float = Field(0, ge=0)
     rate_limit_rps: float | None = Field(None, gt=0)
+    download_threads: int | None = Field(None, ge=1, le=4096)   # отдельная очередь загрузок; по умолчанию — от числа потоков
+    standby: bool = False                                        # резервный сервер: включается автомасштабированием
 
     @field_validator("ssh_key", "ssh_password_ref")
     @classmethod
@@ -43,6 +45,106 @@ class ServerCfg(_Strict):
         if self.auth_method == "password_ref" and not self.ssh_password_ref:
             raise ValueError("для auth_method=password_ref нужна ссылка ssh_password_ref")
         return self
+
+
+class AdaptiveChunksCfg(_Strict):
+    """Размер блока подстраивается под скорость сервера: быстрый получает крупнее, медленный — мельче (раздел 24)."""
+    enabled: bool = False
+    target_seconds: float = Field(20.0, gt=0, le=3600)     # на сколько секунд работы рассчитан блок
+    min_size: int = Field(10, ge=1)
+    max_size: int | None = Field(None, ge=1)               # по умолчанию 4 x chunk_size
+
+    @model_validator(mode="after")
+    def _order(self):
+        if self.max_size is not None and self.max_size < self.min_size:
+            raise ValueError("adaptive_chunks.max_size < min_size")
+        return self
+
+
+class ProvisionCfg(_Strict):
+    """Шаблон сервера, который координатор регистрирует сам и передаёт внешнему оркестратору (hook_url)."""
+    name_prefix: str = Field("auto", min_length=1, max_length=32, pattern=r"^[A-Za-z0-9_-]+$")
+    host: str = "auto"
+    storage_path: str = "/data/videos"
+    threads: int = Field(8, ge=1, le=4096)
+    min_free_space_gb: float = Field(0, ge=0)
+
+
+class AutoscaleCfg(_Strict):
+    """Автоматическое масштабирование агентов (раздел 24)."""
+    enabled: bool = False
+    min_servers: int = Field(1, ge=0)
+    max_servers: int | None = Field(None, ge=1)
+    scale_up_eta_s: float = Field(300.0, gt=0)             # оставшееся время больше — подключить ещё сервер
+    scale_down_eta_s: float = Field(30.0, ge=0)            # меньше — освободить лишний
+    cooldown_s: float = Field(30.0, ge=0)
+    step: int = Field(1, ge=1, le=16)
+    hook_url: str | None = None                             # внешний оркестратор (хосты — из LC_HOOK_ALLOWED_HOSTS)
+    provision: ProvisionCfg | None = None
+
+    @field_validator("hook_url")
+    @classmethod
+    def _hook(cls, v: str | None) -> str | None:
+        if v is not None and urlparse(v).scheme not in ("http", "https"):
+            raise ValueError("hook_url должен начинаться с http:// или https://")
+        return v
+
+    @model_validator(mode="after")
+    def _order(self):
+        if self.max_servers is not None and self.max_servers < self.min_servers:
+            raise ValueError("autoscale.max_servers < min_servers")
+        if self.provision is not None and not self.hook_url:
+            raise ValueError("autoscale.provision требует hook_url")
+        return self
+
+
+class BandwidthCfg(_Strict):
+    """Управление пропускной способностью загрузок (раздел 24)."""
+    limit_mbps: float | None = Field(None, gt=0)           # общий потолок на все серверы, Мбит/с
+    auto: bool = False                                      # автоподстройка потолка по ответам сервиса (AIMD)
+    min_mbps: float = Field(1.0, gt=0)
+
+
+class DedupCfg(_Strict):
+    """Дедупликация по контрольной сумме (раздел 24): off | link (жёсткие ссылки на сервере) | reference (+между серверами)."""
+    mode: Literal["off", "link", "reference"] = "link"
+
+
+class ReplicationCfg(_Strict):
+    """Репликация файлов в объектное хранилище (раздел 24). Ключи — только ссылки на файлы/окружение агента."""
+    enabled: bool = False
+    kind: Literal["s3", "dir"] = "s3"
+    endpoint_url: str | None = None
+    bucket: str | None = Field(None, max_length=63)
+    prefix: str = Field("", max_length=200)
+    region: str = "us-east-1"
+    access_key_ref: str | None = Field(None, max_length=512)
+    secret_key_ref: str | None = Field(None, max_length=512)
+    path: str | None = Field(None, max_length=512)         # для kind=dir (смонтированное хранилище)
+    delete_local: bool = False
+    verify_tls: bool | str = True
+    max_concurrency: int = Field(2, ge=1, le=32)
+
+    @field_validator("access_key_ref", "secret_key_ref")
+    @classmethod
+    def _no_inline(cls, v: str | None) -> str | None:
+        if v is not None and ("\n" in v or "BEGIN" in v):
+            raise ValueError("ключи задаются только ссылкой (путь к файлу или env:ИМЯ)")
+        return v
+
+    @model_validator(mode="after")
+    def _need(self):
+        if self.enabled and self.kind == "s3" and not (self.endpoint_url and self.bucket):
+            raise ValueError("replication: для s3 нужны endpoint_url и bucket")
+        if self.enabled and self.kind == "dir" and not self.path:
+            raise ValueError("replication: для dir нужен path")
+        return self
+
+
+class LimitsCfg(_Strict):
+    """Квоты самого задания (раздел 24): по достижении задание останавливается с причиной quota_*."""
+    max_total_bytes: int | None = Field(None, ge=1)
+    max_files: int | None = Field(None, ge=1)
 
 
 class JobCfg(_Strict):
@@ -67,6 +169,12 @@ class JobCfg(_Strict):
     stop_after_seconds: int | None = Field(None, ge=1)
     stop_after_ids: int | None = Field(None, ge=1)
     max_id: int | None = Field(None, ge=0)
+    adaptive_chunks: AdaptiveChunksCfg = Field(default_factory=AdaptiveChunksCfg)
+    autoscale: AutoscaleCfg = Field(default_factory=AutoscaleCfg)
+    bandwidth: BandwidthCfg = Field(default_factory=BandwidthCfg)
+    dedup: DedupCfg = Field(default_factory=DedupCfg)
+    replication: ReplicationCfg = Field(default_factory=ReplicationCfg)
+    limits: LimitsCfg = Field(default_factory=LimitsCfg)
 
     @field_validator("range", mode="before")
     @classmethod

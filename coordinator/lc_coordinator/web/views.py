@@ -323,7 +323,11 @@ def ui_create(req: CreateReq, request: Request, user: CurrentUser = Depends(need
         return _err("; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors()), 422)
     except Exception as e:  # noqa: BLE001 — ошибки YAML
         return _err(f"некорректный YAML: {e.__class__.__name__}", 422)
-    job, tokens = svc.create_job(s, cfg, user, req.name, _ip(request))
+    try:
+        job, tokens = svc.create_job(s, cfg, user, req.name, _ip(request))
+    except svc.JobError as e:
+        s.rollback()
+        return _err(str(e), e.status)
     s.commit()
     return _ok("Задание создано", redirect=f"/jobs/{job.id}", enrollment_tokens=tokens)
 
@@ -334,6 +338,9 @@ class LiveReq(BaseModel):
     global_rate_limit_rps: float | None = None
     download_rate_limit_rps: float | None = None
     worker_rate_limits: dict[str, float | None] | None = None
+    download_threads: dict[str, int] | None = None
+    bandwidth_limit_mbps: float | None = None
+    bandwidth_auto: bool | None = None
 
 
 @router.post("/ui/jobs/{job_id}/live")
@@ -446,3 +453,199 @@ def audit_page(request: Request, actor: str | None = None, action: str | None = 
         q = q.where(m.AuditLog.action.ilike(f"%{action}%"))
     rows = s.scalars(q.order_by(m.AuditLog.id.desc()).limit(300)).all()
     return render(request, "audit.html", user, rows=rows, page="audit", f=dict(actor=actor or "", action=action or ""))
+
+
+# ----------------------------------------------------------------- раздел 24: сводка по заданию, трассировка, система
+
+from lc_coordinator.services import ha as hasvc  # noqa: E402
+from lc_coordinator.services import insights as insightsvc  # noqa: E402
+from lc_coordinator.services import notify as notifysvc  # noqa: E402
+from lc_coordinator.services import quotas as quotasvc  # noqa: E402
+from lc_coordinator.services import rollout as rolloutsvc  # noqa: E402
+from lc_coordinator.services import tracing as tracesvc  # noqa: E402
+
+
+@router.get("/ui/f/insights/{job_id}", response_class=HTMLResponse)
+def f_insights(request: Request, job_id: int, user: CurrentUser = Depends(web_user), s: Session = Depends(get_session)):
+    j = s.get(m.Job, job_id)
+    if not j:
+        raise HTTPException(404, "задание не найдено")
+    return render(request, "f_insights.html", user, ins=insightsvc.job_insights(s, j), job=j)
+
+
+@router.get("/traces", response_class=HTMLResponse)
+def traces_page(request: Request, job: str | None = None, user: CurrentUser = Depends(web_user),
+                s: Session = Depends(get_session)):
+    jid = opt_int(job, "job")
+    return render(request, "traces.html", user, rows=tracesvc.list_traces(s, job_id=jid, limit=60), page="traces",
+                  jobs=jobs_list(s), job_id=jid)
+
+
+@router.get("/traces/{trace_id}", response_class=HTMLResponse)
+def trace_page(request: Request, trace_id: str, user: CurrentUser = Depends(web_user), s: Session = Depends(get_session)):
+    tr = tracesvc.get_trace(s, trace_id.lower())
+    if tr is None:
+        raise HTTPException(404, "трейс не найден")
+    width, total = 760.0, max(tr["duration_ms"], 1.0)
+    for i, sp in enumerate(tr["spans"]):        # геометрия диаграммы Ганта считается на сервере (без скриптов и inline-стилей)
+        sp["x"] = round(sp["offset_ms"] / total * width, 1)
+        sp["w"] = max(2.0, round((sp["duration_ms"] or 0) / total * width, 1))
+        sp["y"] = 4 + i * 22
+    return render(request, "trace.html", user, tr=tr, height=8 + 22 * len(tr["spans"]), width=int(width), page="traces")
+
+
+def _system_ctx(s: Session) -> dict:
+    users = []
+    for u in s.scalars(select(m.User).order_by(m.User.username)):
+        role = user_role(s, u.id)
+        users.append({"id": u.id, "username": u.username, "role": role.name if role else "—",
+                      "quota": quotasvc.effective_quota(s, u.id), "usage": quotasvc.usage(s, u.id)})
+    return {"nodes": hasvc.list_nodes(s), "rollout": rolloutsvc.status(s), "users": users,
+            "default_quota": quotasvc.default_quota(s), "quota_fields": quotasvc.FIELDS,
+            "channels": [notifysvc.public_channel(c) for c in s.scalars(select(m.NotificationChannel).order_by(m.NotificationChannel.name))],
+            "notifications": notifysvc.recent(s, 15)}
+
+
+@router.get("/system", response_class=HTMLResponse)
+def system_page(request: Request, user: CurrentUser = Depends(need(Role.administrator))):
+    return render(request, "system.html", user, page="system")
+
+
+@router.get("/ui/f/system", response_class=HTMLResponse)
+def f_system(request: Request, user: CurrentUser = Depends(need(Role.administrator)), s: Session = Depends(get_session)):
+    return render(request, "f_system.html", user, **_system_ctx(s), self_node=getattr(request.app.state, "node_id", ""))
+
+
+class RolloutBody(BaseModel):
+    enabled: bool
+    reset_failures: bool = False
+
+
+@router.post("/ui/system/rollout")
+def ui_rollout(req: RolloutBody, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
+               s: Session = Depends(get_session)):
+    rolloutsvc.set_enabled(s, req.enabled, user, _ip(request), req.reset_failures)
+    s.commit()
+    return _ok("Автообновление агентов " + ("включено" if req.enabled else "выключено"), reload=True)
+
+
+class QuotaBody(BaseModel):
+    max_active_jobs: int | None = None
+    max_running_jobs: int | None = None
+    max_ids_per_job: int | None = None
+    max_servers_per_job: int | None = None
+    max_total_bytes: int | None = None
+
+
+@router.post("/ui/system/quota/default")
+def ui_quota_default(req: QuotaBody, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
+                     s: Session = Depends(get_session)):
+    vals = req.model_dump()
+    quotasvc.set_default_quota(s, vals)
+    audit(s, user=user, action="quota.default", ip=_ip(request), details=vals)
+    s.commit()
+    return _ok("Квота по умолчанию сохранена", reload=True)
+
+
+@router.post("/ui/system/quota/{user_id}")
+def ui_quota_user(user_id: int, req: QuotaBody, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
+                  s: Session = Depends(get_session)):
+    if s.get(m.User, user_id) is None:
+        raise HTTPException(404, "пользователь не найден")
+    quotasvc.set_user_quota(s, user_id, req.model_dump())            # пустое поле = без ограничения
+    audit(s, user=user, action="quota.set", target_type="user", target_id=user_id, ip=_ip(request), details=req.model_dump())
+    s.commit()
+    return _ok("Квота сохранена", reload=True)
+
+
+class ChannelBody(BaseModel):
+    name: str
+    kind: str
+    min_level: str = "WARNING"
+    config: dict[str, Any]
+
+
+@router.post("/ui/system/channel")
+def ui_channel_create(req: ChannelBody, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
+                      s: Session = Depends(get_session)):
+    cfg = dict(req.config)
+    if isinstance(cfg.get("to_addrs"), str):
+        cfg["to_addrs"] = [a.strip() for a in cfg["to_addrs"].split(",") if a.strip()]
+    try:
+        cfg = notifysvc.validate_config(req.kind, cfg)
+    except ValueError as e:
+        return _err(str(e), 422)
+    if req.min_level.upper() not in notifysvc.LEVELS:
+        return _err("недопустимый уровень", 422)
+    if s.scalars(select(m.NotificationChannel).where(m.NotificationChannel.name == req.name[:64])).first():
+        return _err("канал с таким именем уже существует", 409)
+    ch = m.NotificationChannel(name=req.name[:64], kind=req.kind, config=cfg, min_level=req.min_level.upper(), enabled=True)
+    s.add(ch)
+    s.flush()
+    audit(s, user=user, action="notify.channel.create", target_type="channel", target_id=ch.id, ip=_ip(request),
+          details={"name": ch.name, "kind": ch.kind})
+    s.commit()
+    return _ok("Канал добавлен", reload=True)
+
+
+@router.post("/ui/system/channel/{cid}/{action}")
+def ui_channel_action(cid: int, action: str, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
+                      s: Session = Depends(get_session)):
+    ch = s.get(m.NotificationChannel, cid)
+    if ch is None:
+        raise HTTPException(404, "канал не найден")
+    if action == "test":
+        try:
+            notifysvc.send(ch, "LabCrawler [TEST] проверка канала", "Если вы видите это сообщение, канал настроен верно.",
+                           "INFO", request.app.state.secrets)
+        except (notifysvc.DeliveryError, ValueError) as e:
+            return _err(f"Ошибка отправки: {str(e)[:150]}", 502)
+        audit(s, user=user, action="notify.channel.test", target_type="channel", target_id=cid, ip=_ip(request))
+        s.commit()
+        return _ok("Тестовое сообщение отправлено")
+    if action == "toggle":
+        ch.enabled = not ch.enabled
+    elif action == "delete":
+        s.delete(ch)
+    else:
+        raise HTTPException(404)
+    audit(s, user=user, action=f"notify.channel.{action}", target_type="channel", target_id=cid, ip=_ip(request))
+    s.commit()
+    return _ok("Готово", reload=True)
+
+
+# ----------------------------------------------------------------- управление сервером по SSH из интерфейса
+
+@router.post("/ui/workers/{worker_id}/check")
+async def ui_worker_check(worker_id: uuid.UUID, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
+                          s: Session = Depends(get_session)):
+    from lc_coordinator.api import workers as wapi
+
+    r = await wapi.check_worker(worker_id, request, user, s)
+    if r["ok"]:
+        return _ok(f"Сервер доступен по SSH ({r['latency_ms']:.0f} мс)")
+    return _err(f"Сервер недоступен: {r['error']}", 502)
+
+
+@router.post("/ui/workers/{worker_id}/deploy")
+async def ui_worker_deploy(worker_id: uuid.UUID, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
+                           s: Session = Depends(get_session)):
+    from lc_coordinator.api import workers as wapi
+
+    try:
+        r = await wapi.deploy_agent(worker_id, request, 60.0, user, s)
+    except HTTPException as e:
+        return _err(str(e.detail), e.status_code)
+    if not r["ok"]:
+        return _err(f"Установка не удалась: {r['error']}", 502)
+    note = "агент зарегистрирован и работает" if r["registered"] else "агент запущен, регистрация ещё не подтверждена"
+    return _ok(f"Агент установлен ({r['mode']}, сборка {r['build_id']}): {note}", reload=True)
+
+
+@router.post("/ui/workers/{worker_id}/rotate-token")
+def ui_worker_rotate(worker_id: uuid.UUID, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
+                     s: Session = Depends(get_session)):
+    from lc_coordinator.api import workers as wapi
+
+    r = wapi.rotate_token(worker_id, request, user, s)
+    return _ok("Токен отозван. Новый токен регистрации показан ниже (один раз).", enrollment_token=r["enrollment_token"])

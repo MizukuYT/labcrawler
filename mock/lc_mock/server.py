@@ -20,12 +20,14 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from lc_mock import hlsgen
+from lc_mock import hlsgen, sinks
 from lc_mock.files import read_range
 from lc_mock.scenarios import Rule, State, default_behavior, id_from_shortcode, shortcode
 
 app = FastAPI(title="LabCrawler mock", docs_url=None, redoc_url=None)
 state = State()
+app.include_router(sinks.router)
+app.router.on_startup.append(sinks.start_smtp)
 
 
 def _json_in_script(obj: Any) -> str:
@@ -166,6 +168,7 @@ class ConfigIn(BaseModel):
     latency_ms: int | None = None
     rate_rps: float | None = None
     rate_retry_after: int | None = None
+    content_groups: int | None = None
 
 
 class RateIn(BaseModel):
@@ -231,6 +234,12 @@ async def get_file(fid: int, request: Request):
     return await serve_blob(request, fid, state.size_of(fid), "file", "video/mp4")
 
 
+def content_id(fid: int) -> int:
+    """Идентификатор содержимого: при content_groups>0 разные ID отдают одинаковые файлы (проверка дедупликации)."""
+    g = state.cfg.content_groups
+    return (fid // 10) % g if g else fid
+
+
 async def serve_blob(request: Request, fid: int, size: int, kind: str, mime: str) -> Response:
     """Отдача детерминированных байтов с поддержкой Range/HEAD, обрывов и ограничения скорости."""
     early = await _pre(request, kind)
@@ -275,7 +284,7 @@ async def serve_blob(request: Request, fid: int, size: int, kind: str, mime: str
     async def body():
         sent = 0
         try:
-            for part in read_range(fid, start, end, step=16 * 1024):
+            for part in read_range(content_id(fid) if kind == "file" else fid, start, end, step=16 * 1024):
                 if limit is not None and sent + len(part) > limit:
                     yield part[: max(0, limit - sent)]
                     raise ConnectionResetError("mock: обрыв загрузки")

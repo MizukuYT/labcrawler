@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
 Clock = Callable[[], float]
@@ -157,11 +157,53 @@ class DynamicLimiter:
         await self.release()
 
 
+class ByteRateLimiter:
+    """Общий ограничитель скорости загрузок в байт/с (раздел 24: управление пропускной способностью).
+
+    `rate=None` — без ограничения. Доля скорости приходит от координатора (`bandwidth_bps`) и меняется на лету;
+    все параллельные загрузки агента делят один «ведёрко» токенов, поэтому суммарная скорость не превышает долю.
+    """
+
+    MIN_BURST = 64 * 1024
+
+    def __init__(self, rate: float | None = None, clock: Clock = time.monotonic, sleep: Sleep = asyncio.sleep):
+        self.clock, self.sleep = clock, sleep
+        self.rate: float | None = None
+        self.burst = float(self.MIN_BURST)
+        self.tokens = 0.0
+        self.last = clock()
+        self.total = 0                # всего пропущено байт (метрика)
+        self.set_rate(rate)
+
+    def _refill(self) -> None:
+        now = self.clock()
+        if self.rate:
+            self.tokens = min(self.burst, self.tokens + (now - self.last) * self.rate)
+        self.last = now
+
+    def set_rate(self, bps: float | None) -> None:
+        self._refill()
+        self.rate = float(bps) if bps and bps > 0 else None
+        if self.rate:
+            self.burst = max(float(self.MIN_BURST), self.rate * 0.25)       # не более ~0,25 с «задолженности»
+            self.tokens = min(max(self.tokens, 0.0), self.burst) if self.tokens > 0 else 0.0
+
+    async def throttle(self, n: int) -> None:
+        self.total += n
+        if self.rate is None:
+            return
+        self._refill()
+        self.tokens -= n
+        if self.tokens < 0:
+            await self.sleep(-self.tokens / self.rate)
+
+
 @dataclass
 class Limiters:
     check: AdaptiveLimiter
     download: AdaptiveLimiter
     conns: DynamicLimiter
+    bandwidth: ByteRateLimiter = field(default_factory=ByteRateLimiter)
 
     @classmethod
     def create(cls, check_rps: float, download_rps: float, max_connections: int = 64, **kw) -> "Limiters":
@@ -173,3 +215,4 @@ class Limiters:
             self.check.set_base_rate(d["rate_share"])
         if d.get("download_rate_share"):
             self.download.set_base_rate(d["download_rate_share"])
+        self.bandwidth.set_rate(d.get("bandwidth_bps"))       # None — ограничение снято

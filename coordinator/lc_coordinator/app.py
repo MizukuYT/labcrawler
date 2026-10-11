@@ -1,6 +1,7 @@
 """Приложение координатора."""
 from __future__ import annotations
 
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -9,14 +10,25 @@ from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from sqlalchemy.exc import DBAPIError, OperationalError
 
+from lc_common.signing import NonceCache
+from lc_coordinator.protocol import AgentProtocolMiddleware
+from lc_coordinator.secret_store import SecretProvider
 from lc_coordinator.security import LoginLimiter, SessionManager, Settings
+from lc_coordinator.services.ha import Cluster
 from lc_coordinator.services.loops import Background
+from lc_coordinator.services.tracing import TraceStore
 
 
 def create_app(settings: Settings | None = None, background: bool = True, fast_s: float = 5.0,
-               alerts_s: float = 10.0) -> FastAPI:
+               alerts_s: float = 10.0, control_s: float = 5.0, notify_s: float = 5.0, cluster_s: float = 3.0) -> FastAPI:
     settings = settings or Settings.from_env()
-    bg = Background(fast_s=fast_s, alerts_s=alerts_s)
+    node_id = settings.node_id or f"node-{os.getpid()}"
+    traces = TraceStore(otlp_endpoint=settings.otlp_endpoint)
+    secrets = SecretProvider()
+    # выборы лидера нужны только при работе фоновых процессов; API без состояния работает на любом экземпляре
+    cluster = Cluster(node_id, settings.node_url) if background else None
+    bg = Background(fast_s=fast_s, alerts_s=alerts_s, control_s=control_s, notify_s=notify_s, cluster_s=cluster_s, cluster=cluster,
+                    traces=traces, secrets=secrets, coordinator_url=settings.public_url)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -32,7 +44,12 @@ def create_app(settings: Settings | None = None, background: bool = True, fast_s
     app.state.sessions = SessionManager(settings)
     app.state.login_limiter = LoginLimiter(settings.login_max_attempts, settings.login_window_s)
     app.state.background = bg
-    from lc_coordinator.secret_store import SecretProvider
+    app.state.nonces = NonceCache()
+    app.state.traces = traces
+    app.state.cluster = cluster
+    app.state.node_id = node_id
+    app.state.secrets = secrets
+    app.add_middleware(AgentProtocolMiddleware)
     from lc_coordinator.ssh.gateway import AsyncsshConnector
 
     app.state.ssh_connector = AsyncsshConnector(SecretProvider(), settings.ssh_known_hosts, settings.ssh_insecure_hostkeys)
@@ -44,7 +61,7 @@ def create_app(settings: Settings | None = None, background: bool = True, fast_s
         return JSONResponse({"detail": "база данных временно недоступна"}, status_code=503,
                             headers={"Retry-After": "5"})
 
-    from lc_coordinator.api import audit, auth, jobs, workers, ws_ssh
+    from lc_coordinator.api import audit, auth, jobs, ops, workers, ws_ssh
     from lc_coordinator.web import views
 
     @app.exception_handler(views.LoginRedirect)
@@ -56,11 +73,13 @@ def create_app(settings: Settings | None = None, background: bool = True, fast_s
     app.include_router(workers.router)
     app.include_router(ws_ssh.router)
     app.include_router(audit.router)
+    app.include_router(ops.router)
     app.include_router(views.router)
     app.mount("/static", StaticFiles(directory=str(Path(views.__file__).parent / "static")), name="static")
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "db": "ok" if bg.db_ok else "degraded", "last_error": bg.last_error}
+        return {"status": "ok", "db": "ok" if bg.db_ok else "degraded", "last_error": bg.last_error,
+                "node": node_id, "leader": bool(cluster and cluster.is_leader)}
 
     return app

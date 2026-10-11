@@ -68,3 +68,11 @@ pre.term { background: #0b0f14; color: #d6e2ee; padding: 10px; border-radius: 8p
   .top-in { gap: 6px; } .nav a { padding: 5px 8px; }
   th, td { padding: 5px 6px; font-size: .82rem; }
 }
+.gantt { display: block; background: var(--surface); }
+.gantt .sp { stroke: var(--line); stroke-width: 1; }
+.gantt .sp-coord { fill: var(--accent); } .gantt .sp-agent { fill: var(--ok); } .gantt .sp-err { fill: var(--err); }
+.indent-0 { padding-left: 0; } .indent-1 { padding-left: 14px; } .indent-2 { padding-left: 28px; }
+.indent-3 { padding-left: 42px; } .indent-4 { padding-left: 56px; }
+.alert-info { padding: 8px 12px; border-radius: 8px; background: var(--info-bg); color: var(--info); margin: 4px 0; }
+details.card { margin: 8px 0; } details.card > summary { cursor: pointer; font-weight: 600; }
+td form.inline { align-items: center; } td form.inline input { width: 110px; }

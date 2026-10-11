@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Трейс {{ tr.trace_id[:8] }} · LabCrawler{% endblock %}
+{% block content %}
+<h1>Трейс <span class="mono">{{ tr.trace_id }}</span></h1>
+<p><a href="/traces">← все трейсы</a> · длительность {{ (tr.duration_ms / 1000) | num_h(2) }} с · спанов {{ tr.spans | length }} · участники: {{ tr.services | join(", ") }}{% if tr.errors %} · <span class="badge ERROR">ошибок: {{ tr.errors }}</span>{% endif %}</p>
+<div class="scroll card">
+  <svg class="gantt" width="{{ width }}" height="{{ height }}" viewBox="0 0 {{ width }} {{ height }}" role="img" aria-label="Диаграмма спанов трейса">
+    {% for sp in tr.spans %}
+    <rect class="sp {{ "sp-coord" if sp.service == "coordinator" else "sp-agent" }}{{ " sp-err" if sp.status == "error" else "" }}" x="{{ sp.x }}" y="{{ sp.y }}" width="{{ sp.w }}" height="16" rx="3"><title>{{ sp.name }} · {{ sp.duration_ms }} мс</title></rect>
+    {% endfor %}
+  </svg>
+</div>
+<div class="scroll"><table>
+  <thead><tr><th>Спан</th><th>Сервис</th><th class="num">Старт, мс</th><th class="num">Длительность, мс</th><th>Статус</th><th>Атрибуты</th></tr></thead>
+  <tbody>
+  {% for sp in tr.spans %}
+    <tr><td class="mono"><span class="indent-{{ [sp.depth, 4] | min }}">{{ sp.name }}</span></td><td>{{ sp.service }}</td>
+      <td class="num">{{ sp.offset_ms | num_h(1) }}</td><td class="num">{{ sp.duration_ms | num_h(1) }}</td>
+      <td><span class="badge {{ "failed" if sp.status == "error" else "ok" }}">{{ sp.status }}</span></td>
+      <td class="mono">{% for k, v in sp.attrs.items() %}{{ k }}={{ v }}{% if not loop.last %} {% endif %}{% endfor %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% endblock %}

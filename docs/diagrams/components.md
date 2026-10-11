@@ -12,6 +12,10 @@ flowchart LR
         LOOPS[Фоновые процессы<br/>reaper · alerts · stop conditions]
         SSHGW[SSH-шлюз<br/>WebSocket · policy · audit]
         DEPLOY[Установка агента по SSH]
+        CTRL[Контроллеры лидера<br/>автомасштабирование · пропускная способность ·<br/>раскатка обновлений · квоты · прогноз диска]
+        NOTIFY[Уведомления<br/>outbox · e-mail · Telegram · webhook]
+        TRACE[Трассировка<br/>спаны · traceparent · OTLP]
+        HA[Выбор лидера<br/>advisory-блокировка PostgreSQL]
     end
     DB[(PostgreSQL<br/>единственный источник истины)]
     SECRETS[(Менеджер секретов<br/>файлы /run/secrets)]
@@ -22,11 +26,15 @@ flowchart LR
         SSHD[sshd]
     end
     TARGET[[Целевой сервис<br/>kinescope.io / mock]]
-    TLS{{TLS-прокси<br/>Caddy}}
+    TLS{{TLS-балансировщик<br/>Caddy · 2 экземпляра координатора}}
+    OBJ[(Объектное хранилище<br/>S3-совместимое)]
+    EXT[[Почта · Telegram · webhook]]
 
     UI -- HTTPS / WSS --> TLS --> API
     API --> LEASE & ING & SSHGW & DEPLOY
-    LEASE & ING & LOOPS --> DB
+    LEASE & ING & LOOPS & CTRL & NOTIFY & TRACE & HA --> DB
+    NOTIFY --> EXT
+    AG -- реплики файлов --> OBJ
     SSHGW & DEPLOY -. ключ из .-> SECRETS
     AG -- HTTPS, Bearer-токен --> TLS
     AG -- HTTP GET/HEAD/Range --> TARGET
@@ -38,6 +46,8 @@ flowchart LR
 
 Ключевые границы:
 
+* **Служебные сообщения подписаны** (HMAC-SHA256, ответы привязаны к запросу); пакет обновления агента проверяется подписью и SHA-256.
+* **Несколько экземпляров координатора** работают с одной БД; фоновые процессы выполняет лидер, выбранный блокировкой PostgreSQL.
 * **Агент не получает весь диапазон** — только небольшие арендуемые блоки (по умолчанию 5000 ID).
 * **База данных — единственный источник истины.** Координатор не хранит в памяти ничего, что нельзя восстановить из БД.
 * **Ключи SSH никогда не покидают координатор** и не передаются браузеру.

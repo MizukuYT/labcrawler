@@ -32,13 +32,15 @@
     <div><label for="tg">Потоки по умолчанию</label><input id="tg" name="threads_global" type="number" min="1" max="4096" value="{{ jc.get('threads') or '' }}"></div>
     <div><label for="gr">Глобальный лимит, запросов/с</label><input id="gr" name="global_rate_limit_rps" type="number" step="0.1" min="0.1" value="{{ jc.get('global_rate_limit_rps') }}"></div>
     <div><label for="dr">Лимит загрузок, запросов/с</label><input id="dr" name="download_rate_limit_rps" type="number" step="0.1" min="0.1" value="{{ jc.get('download_rate_limit_rps') or '' }}"></div>
+    <div><label for="bw">Потолок скорости загрузок, Мбит/с (0 — снять)</label><input id="bw" name="bandwidth_limit_mbps" type="number" step="0.5" min="0" value="{{ (jc.get('bandwidth') or {}).get('limit_mbps') or '' }}"></div>
   </div>
   <div class="scroll"><table>
-    <thead><tr><th>Сервер</th><th>Потоки</th><th>Лимит сервера, зап./с</th></tr></thead>
+    <thead><tr><th>Сервер</th><th>Потоки проверок</th><th>Потоки загрузок</th><th>Лимит сервера, зап./с</th></tr></thead>
     <tbody>
     {% for l, w in links %}
       <tr><td>{{ w.name }}</td>
         <td><input name="threads::{{ w.name }}" type="number" min="1" max="4096" value="{{ l.threads or '' }}" aria-label="потоки {{ w.name }}"></td>
+        <td><input name="download_threads::{{ w.name }}" type="number" min="1" max="4096" value="{{ l.download_threads or '' }}" placeholder="авто" aria-label="потоки загрузок {{ w.name }}"></td>
         <td><input name="worker_rate_limits::{{ w.name }}" type="number" step="0.1" min="0.1" value="{{ l.rate_limit_rps or '' }}" aria-label="лимит {{ w.name }}"></td></tr>
     {% endfor %}
     </tbody>
@@ -47,6 +49,9 @@
 </form>
 {% endif %}
 
+<h2>Возможности повышенной сложности</h2>
+<div data-refresh="/ui/f/insights/{{ j.id }}" data-interval="3000"><p class="muted">Загрузка…</p></div>
+
 <h2>Серверы задания</h2>
 <div class="scroll"><table>
   <thead><tr><th>Сервер</th><th>Состояние</th><th>В задании</th><th class="num">Потоки</th><th></th></tr></thead>
@@ -54,7 +59,7 @@
   {% for l, w in links %}
     <tr><td><a href="/workers/{{ w.id }}">{{ w.name }}</a> <span class="muted">{{ w.host }}</span></td>
       <td><span class="badge {{ w.status }}">{{ w.status }}</span></td>
-      <td>{{ 'включён' if l.enabled else 'отключён' }}</td><td class="num">{{ l.threads or '—' }}</td>
+      <td>{{ 'включён' if l.enabled else 'отключён' }}{% if l.standby %} <span class="badge">резерв</span>{% endif %}</td><td class="num">{{ l.threads or '—' }}</td>
       <td>{% if can %}<button data-post="/ui/jobs/{{ j.id }}/servers/{{ w.name }}/enabled" data-body='{"enabled": {{ 'false' if l.enabled else 'true' }}}'>{{ 'Отключить' if l.enabled else 'Включить' }}</button>{% endif %}</td></tr>
   {% else %}<tr><td colspan="5" class="muted">серверы не добавлены</td></tr>{% endfor %}
   </tbody>

@@ -20,6 +20,7 @@ class RegisterReq(BaseModel):
 class RegisterResp(BaseModel):
     worker_id: str
     token: str
+    signing_key: str | None = None          # ключ подписи служебных сообщений (hex); выдаётся один раз вместе с токеном
     heartbeat_interval: int = 5
     lease_seconds: int = 30
 
@@ -41,6 +42,8 @@ class HeartbeatReq(BaseModel):
     current_chunk_id: int | None = None
     config_version: int = 0
     addr: str | None = None
+    build_id: str | None = None             # хэш исходного кода агента (автообновление)
+    update_state: str | None = None         # idle | downloading | staged | failed:<причина>
 
 
 class HeartbeatResp(BaseModel):
@@ -61,6 +64,7 @@ class LeasedChunk(BaseModel):
     lease_expires_at: datetime
     retry_ids: list[int] | None = None
     done_ids: list[int] | None = None       # ID блока, уже окончательно подтверждённые (при повторной выдаче): не обрабатывать
+    trace_id: str | None = None             # трейс аренды (распределённая трассировка); корневой спан = trace_id[:16]
     desired: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -84,17 +88,31 @@ class ItemResult(BaseModel):
     bytes_done: int | None = None
 
 
+class SpanIn(BaseModel):
+    trace_id: str
+    span_id: str
+    parent_id: str | None = None
+    name: str
+    service: str = "agent"
+    start: str | None = None
+    duration_ms: float | None = None
+    status: str = "ok"
+    attrs: dict[str, Any] | None = None
+
+
 class ProgressReq(BaseModel):
     chunk_id: int
     attempt: int
     next_id: int
     items: list[ItemResult] = Field(default_factory=list)
     metrics: dict[str, Any] = Field(default_factory=dict)
+    spans: list[SpanIn] = Field(default_factory=list)
 
 
 class CompleteReq(BaseModel):
     chunk_id: int
     attempt: int
+    spans: list[SpanIn] = Field(default_factory=list)
 
 
 class FailReq(BaseModel):
@@ -103,3 +121,33 @@ class FailReq(BaseModel):
     error_code: str = "agent_error"
     next_id: int | None = None
     message: str = ""
+    spans: list[SpanIn] = Field(default_factory=list)
+
+
+class ReplicaFile(BaseModel):
+    path: str                                # локальный путь файла на сервере
+    uri: str | None = None                   # s3://bucket/key либо путь в хранилище
+    size: int | None = None
+    sha256: str | None = None
+    etag: str | None = None
+    error: str | None = None
+
+
+class ReplicaItem(BaseModel):
+    job_id: int
+    external_id: int
+    files: list[ReplicaFile] = Field(default_factory=list)
+
+
+class ReplicasReq(BaseModel):
+    items: list[ReplicaItem] = Field(default_factory=list)
+
+
+class HeldItem(BaseModel):
+    job_id: int
+    external_id: int
+
+
+class ReconcileReq(BaseModel):
+    """Завершённые материалы, лежащие на диске агента (сверка с координатором после сбоев)."""
+    items: list[HeldItem] = Field(default_factory=list, max_length=2000)

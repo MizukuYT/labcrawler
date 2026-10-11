@@ -112,6 +112,7 @@ def _meta_fields(plan: DownloadPlan, meta: dict, res: DownloadResult, server: st
         "downloaded_at": datetime.now(timezone.utc).isoformat(),
         "size": res.size, "mime": res.mime, "checksum": {"algorithm": "sha256", "value": res.sha256},
         "server": server, "local_path": str(res.path), "status": status,
+        **({"job_id": meta["job_id"]} if meta.get("job_id") is not None else {}),     # для сверки с координатором
         **({"extra": meta["extra"]} if meta.get("extra") else {}),
         **({"hls": res.info} if res.info else {}),
     }
@@ -273,6 +274,7 @@ async def _attempt(plan: DownloadPlan, d: Path, part: Path, final: Path, client,
                         async for chunk in r.aiter_bytes(CHUNK):
                             if cancel is not None and cancel.is_set():
                                 raise Cancelled()
+                            await limiters.bandwidth.throttle(len(chunk))
                             f.write(chunk)
                             h.update(chunk)
                             done += len(chunk)

@@ -188,13 +188,13 @@ async def test_duplicate_messages_do_not_create_duplicates(fleet, mock, tmp_path
     r = await fleet.spawn("w1")
     orig_progress, orig_complete = r.client.progress, r.client.complete
 
-    async def twice_progress(req):
-        await orig_progress(req)
-        return await orig_progress(req)
+    async def twice_progress(req, *a, **kw):
+        await orig_progress(req, *a, **kw)
+        return await orig_progress(req, *a, **kw)
 
-    async def twice_complete(req):
-        await orig_complete(req)
-        return await orig_complete(req)
+    async def twice_complete(req, *a, **kw):
+        await orig_complete(req, *a, **kw)
+        return await orig_complete(req, *a, **kw)
 
     r.client.progress, r.client.complete = twice_progress, twice_complete
     fleet.op("start")

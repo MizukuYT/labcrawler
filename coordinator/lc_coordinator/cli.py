@@ -133,9 +133,13 @@ def cmd_create_job(a) -> int:
 
 
 def cmd_bootstrap_demo(a) -> int:
-    """Пользователи трёх ролей + задание с N серверами; токены регистрации и пароли — в файлы."""
+    """Пользователи трёх ролей + задание с N серверами; токены регистрации и пароли — в файлы.
+
+    Профиль `advanced` добавляет возможности раздела 24: резервный агент и «чистый» SSH-сервер (автомасштабирование),
+    адаптивные блоки, дедупликацию, репликацию в S3, автоуправление пропускной способностью."""
     out = Path(a.out_dir)
     threads = [4, 8, 16, 6, 10, 12][: a.agents]
+    advanced = a.profile == "advanced"
     with Session(db.get_engine()) as s:
         existing = s.scalar(select(m.User.id).limit(1))
         creds = []
@@ -149,10 +153,21 @@ def cmd_bootstrap_demo(a) -> int:
             f"  - {{name: agent-{i + 1}, host: agent-{i + 1}, ssh_port: 22, ssh_user: downloader, "
             f"ssh_key: /run/secrets/worker-key, threads: {t}, min_free_space_gb: 1, storage_path: /data/videos}}\n"
             for i, t in enumerate(threads))
+        extra_job = ""
+        if advanced:
+            servers += ("  - {name: agent-4, host: agent-4, ssh_port: 22, ssh_user: downloader, ssh_key: /run/secrets/worker-key,"
+                        " threads: 6, min_free_space_gb: 1, storage_path: /data/videos, standby: true}\n"
+                        "  - {name: sshhost, host: sshhost, ssh_port: 22, ssh_user: downloader, ssh_key: /run/secrets/worker-key,"
+                        " threads: 8, min_free_space_gb: 1, storage_path: /data/videos, standby: true}\n")
+            extra_job = ("  adaptive_chunks: {enabled: true, target_seconds: 20}\n  dedup: {mode: link}\n"
+                         "  replication: {enabled: true, kind: s3, endpoint_url: 'http://s3:9090', bucket: lc-archive, prefix: demo,"
+                         " access_key_ref: /run/secrets/s3_access, secret_key_ref: /run/secrets/s3_secret}\n"
+                         "  bandwidth: {limit_mbps: 800, auto: true, min_mbps: 40}\n"
+                         "  autoscale: {enabled: true, min_servers: 1, scale_up_eta_s: 45, scale_down_eta_s: 8, cooldown_s: 15}\n")
         rng = f"{{from: 0, to: {a.ids}}}"
         yaml = (f"job:\n  range: {rng}\n  chunk_size: {a.chunk}\n  lease_seconds: 30\n  global_rate_limit_rps: 200\n"
-                f"  url_template: \"{a.mock_url}/{{id}}\"\n  allowed_hosts: [{a.mock_host}]\n  download_policy: open_streams\n  request_timeout_seconds: 20\n"
-                f"servers:\n{servers}")
+                f"  url_template: \"{a.mock_url}/{{id}}\"\n  allowed_hosts: [{a.mock_host}]\n  download_policy: open_streams\n"
+                f"  request_timeout_seconds: 20\n{extra_job}servers:\n{servers}")
         job, tokens = jobsvc.create_job(s, JobConfig.load_yaml(yaml), user=None, name="demo")
         for name, tok in tokens.items():
             _write_secret(out / "enroll" / f"{name}.token", tok)
@@ -193,6 +208,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--agents", type=int, default=3)
     b.add_argument("--ids", type=int, default=5000)
     b.add_argument("--chunk", type=int, default=250)
+    b.add_argument("--profile", choices=("basic", "advanced"), default=os.environ.get("LC_DEMO_PROFILE", "basic"))
     b.add_argument("--mock-url", default="http://mock:9000")
     b.add_argument("--mock-host", default="mock")
     b.add_argument("--out-dir", required=True)

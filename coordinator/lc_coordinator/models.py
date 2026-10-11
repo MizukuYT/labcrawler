@@ -66,6 +66,7 @@ class Worker(Base):
     rate_limit_rps: Mapped[float | None] = mapped_column(Float)
     status: Mapped[str] = mapped_column(String(16), default="registered")
     agent_version: Mapped[str | None] = mapped_column(String(32))
+    build_id: Mapped[str | None] = mapped_column(String(32))     # хэш исходного кода агента (автообновление)
     enroll_token_hash: Mapped[str | None] = mapped_column(String(64))
     token_hash: Mapped[str | None] = mapped_column(String(64))
     last_addr: Mapped[str | None] = mapped_column(String(64))
@@ -151,6 +152,9 @@ class JobWorker(Base):
     threads: Mapped[int | None] = mapped_column(Integer)  # приоритетнее глобального значения
     rate_limit_rps: Mapped[float | None] = mapped_column(Float)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    standby: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")          # резервный сервер: подключается автомасштабированием
+    download_threads: Mapped[int | None] = mapped_column(Integer)          # отдельная очередь загрузок (потоки)
+    bandwidth_bps: Mapped[float | None] = mapped_column(Float)             # доля пропускной способности (контроллер)
     added_at: Mapped[datetime] = ts(server_default=NOW)
 
 
@@ -167,6 +171,7 @@ class RangeChunk(Base):
     lease_expires_at: Mapped[datetime | None] = ts()
     attempt: Mapped[int] = mapped_column(Integer, default=1)
     retry_ids: Mapped[list | None] = mapped_column(JSONB)  # точечный повтор: обработать только эти ID
+    trace_id: Mapped[str | None] = mapped_column(String(32))  # трейс жизненного цикла блока
     created_at: Mapped[datetime] = ts(server_default=NOW)
     updated_at: Mapped[datetime] = ts(server_default=NOW, onupdate=NOW)
     __table_args__ = (
@@ -236,7 +241,15 @@ class FileRec(Base):
     checksum: Mapped[str | None] = mapped_column(String(64))
     server_name: Mapped[str | None] = mapped_column(String(64))
     downloaded_at: Mapped[datetime | None] = ts()
-    __table_args__ = (UniqueConstraint("download_id", "storage_path", name="uq_files_download_path"),)
+    dedup_of: Mapped[int | None] = mapped_column(ForeignKey("files.id", ondelete="SET NULL", name="fk_files_dedup_of"))   # дубликат по SHA-256
+    replica_uri: Mapped[str | None] = mapped_column(Text)            # копия в объектном хранилище
+    replica_etag: Mapped[str | None] = mapped_column(String(80))
+    replicated_at: Mapped[datetime | None] = ts()
+    replica_error: Mapped[str | None] = mapped_column(String(128))
+    __table_args__ = (
+        UniqueConstraint("download_id", "storage_path", name="uq_files_download_path"),
+        Index("ix_files_checksum", "checksum", "size"),
+    )
 
 
 class Event(Base):
@@ -272,3 +285,95 @@ class AuditLog(Base):
     ip: Mapped[str | None] = mapped_column(String(64))
     details: Mapped[dict | None] = mapped_column(JSONB)
     __table_args__ = (Index("ix_audit_ts", "ts"),)
+
+
+# ---------------------------------------------------------------- раздел 24: расширения
+
+
+class TraceSpan(Base):
+    """Спан распределённой трассировки (координатор и агенты пишут в одну таблицу)."""
+    __tablename__ = "trace_spans"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    trace_id: Mapped[str] = mapped_column(String(32))
+    span_id: Mapped[str] = mapped_column(String(16))
+    parent_id: Mapped[str | None] = mapped_column(String(16))
+    name: Mapped[str] = mapped_column(String(96))
+    service: Mapped[str] = mapped_column(String(64))
+    worker_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    job_id: Mapped[int | None] = mapped_column(Integer)
+    chunk_id: Mapped[int | None] = mapped_column(Integer)
+    started_at: Mapped[datetime] = ts()
+    duration_ms: Mapped[float | None] = mapped_column(Float)
+    status: Mapped[str] = mapped_column(String(16), default="ok")
+    attrs: Mapped[dict | None] = mapped_column(JSONB)
+    __table_args__ = (
+        UniqueConstraint("trace_id", "span_id", name="uq_spans_trace_span"),
+        Index("ix_spans_trace", "trace_id"),
+        Index("ix_spans_started", "started_at"),
+        Index("ix_spans_chunk", "chunk_id"),
+    )
+
+
+class CoordinatorNode(Base):
+    """Экземпляр координатора (режим высокой доступности)."""
+    __tablename__ = "coordinator_nodes"
+    node_id: Mapped[str] = mapped_column(String(96), primary_key=True)
+    url: Mapped[str | None] = mapped_column(String(255))
+    version: Mapped[str | None] = mapped_column(String(32))
+    started_at: Mapped[datetime] = ts(server_default=NOW)
+    last_seen: Mapped[datetime] = ts(server_default=NOW)
+    is_leader: Mapped[bool] = mapped_column(Boolean, default=False)
+    leader_since: Mapped[datetime | None] = ts()
+
+
+class AppSetting(Base):
+    """Небольшие общие настройки и состояние фоновых контроллеров (одинаковы для всех экземпляров координатора)."""
+    __tablename__ = "app_settings"
+    key: Mapped[str] = mapped_column(String(96), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSONB, default=dict)
+    updated_at: Mapped[datetime] = ts(server_default=NOW, onupdate=NOW)
+
+
+class UserQuota(Base):
+    __tablename__ = "user_quotas"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    max_active_jobs: Mapped[int | None] = mapped_column(Integer)       # не завершённые задания
+    max_running_jobs: Mapped[int | None] = mapped_column(Integer)      # одновременно выполняющиеся
+    max_ids_per_job: Mapped[int | None] = mapped_column(BigInteger)    # размер диапазона одного задания
+    max_servers_per_job: Mapped[int | None] = mapped_column(Integer)
+    max_total_bytes: Mapped[int | None] = mapped_column(BigInteger)    # скачано всеми заданиями пользователя
+    updated_at: Mapped[datetime] = ts(server_default=NOW, onupdate=NOW)
+
+
+class NotificationChannel(Base):
+    __tablename__ = "notification_channels"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True)
+    kind: Mapped[str] = mapped_column(String(16))        # email | telegram | webhook
+    config: Mapped[dict] = mapped_column(JSONB)           # только ссылки на секреты, не сами секреты
+    min_level: Mapped[str] = mapped_column(String(8), default="WARNING")
+    ops: Mapped[list | None] = mapped_column(JSONB)       # префиксы операций; пусто = по умолчанию
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = ts(server_default=NOW)
+    __table_args__ = (CheckConstraint("kind IN ('email','telegram','webhook')", name="ck_channels_kind"),)
+
+
+class Notification(Base):
+    """Исходящее уведомление (outbox): доставляется фоновой задачей с повторами."""
+    __tablename__ = "notifications"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    channel_id: Mapped[int] = mapped_column(ForeignKey("notification_channels.id", ondelete="CASCADE"))
+    event_id: Mapped[int | None] = mapped_column(BigInteger)
+    subject: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(Text)
+    level: Mapped[str] = mapped_column(String(8), default="INFO")
+    status: Mapped[str] = mapped_column(String(12), default="pending")     # pending | sent | failed
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = ts(server_default=NOW)
+    next_try_at: Mapped[datetime] = ts(server_default=NOW)
+    sent_at: Mapped[datetime | None] = ts()
+    __table_args__ = (
+        UniqueConstraint("channel_id", "event_id", name="uq_notifications_channel_event"),
+        Index("ix_notifications_status", "status", "next_try_at"),
+    )

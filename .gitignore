@@ -7,3 +7,4 @@ secrets/
 *.egg-info/
 demo-data/
 live-downloads/
+live-system/

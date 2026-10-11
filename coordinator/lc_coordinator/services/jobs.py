@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import and_, delete, func, or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from lc_common.states import ITEM_FINAL, InvalidTransition, ItemStatus, JobState, apply_event
 from lc_coordinator import models as m
@@ -29,6 +29,10 @@ class NotFound(JobError):
 
 class Conflict(JobError):
     status = 409
+
+
+class QuotaExceeded(JobError):
+    status = 403
 
 
 def utcnow() -> datetime:
@@ -63,6 +67,9 @@ def _upsert_worker(s: Session, sc: ServerCfg) -> tuple[m.Worker, str | None]:
 
 
 def create_job(s: Session, cfg: JobConfig, user, name: str = "", ip: str | None = None) -> tuple[m.Job, dict[str, str]]:
+    from lc_coordinator.services import quotas
+
+    quotas.check_create(s, user, cfg)
     r = cfg.job.range
     job = m.Job(
         name=name or f"job-{int(utcnow().timestamp())}", state=JobState.created.value, config=cfg.to_storable(),
@@ -77,7 +84,8 @@ def create_job(s: Session, cfg: JobConfig, user, name: str = "", ip: str | None 
         if tok:
             tokens[sc.name] = tok
         s.add(m.JobWorker(job_id=job.id, worker_id=w.id, threads=effective_threads(sc, cfg.job),
-                          rate_limit_rps=sc.rate_limit_rps))
+                          rate_limit_rps=sc.rate_limit_rps, download_threads=sc.download_threads,
+                          standby=sc.standby, enabled=not sc.standby))
     s.flush()
     refresh_desired(s, job)
     audit(s, user=user, action="job.create", target_type="job", target_id=job.id, ip=ip,
@@ -129,7 +137,10 @@ def settle(s: Session, job: m.Job) -> m.Job:
 
 
 def start(s, job_id, user=None, ip=None):
+    from lc_coordinator.services import quotas
+
     job = get_job(s, job_id, lock=True)
+    quotas.check_start(s, user, job)
     _go(s, job, "start", user, ip)
     try:
         JobConfig.model_validate(job.config)  # validating: конфигурация должна оставаться корректной
@@ -146,7 +157,10 @@ def pause(s, job_id, user=None, ip=None):
 
 
 def resume(s, job_id, user=None, ip=None):
+    from lc_coordinator.services import quotas
+
     job = get_job(s, job_id, lock=True)
+    quotas.check_start(s, user, job)
     return _go(s, job, "resume", user, ip)
 
 
@@ -184,7 +198,8 @@ def restart(s, job_id, user=None, ip=None):
 def update_live(s: Session, job_id: int, user=None, ip=None, *, threads: dict[str, int] | None = None,
                 threads_global: int | None = None, global_rate_limit_rps: float | None = None,
                 download_rate_limit_rps: float | None = None, worker_rate_limits: dict[str, float | None] | None = None,
-                max_connections: int | None = None) -> m.Job:
+                max_connections: int | None = None, download_threads: dict[str, int] | None = None,
+                bandwidth_limit_mbps: float | None = None, bandwidth_auto: bool | None = None) -> m.Job:
     """Изменение потоков и ограничений скорости без остановки задания (раздел 11.3)."""
     job = get_job(s, job_id, lock=True)
     cfg = json.loads(json.dumps(job.config))
@@ -206,6 +221,14 @@ def update_live(s: Session, job_id: int, user=None, ip=None, *, threads: dict[st
     if max_connections is not None:
         jc["max_connections"] = max_connections
         changes["max_connections"] = max_connections
+    if bandwidth_limit_mbps is not None:
+        if bandwidth_limit_mbps < 0:
+            raise JobError("bandwidth_limit_mbps должно быть >= 0 (0 — снять ограничение)")
+        jc.setdefault("bandwidth", {})["limit_mbps"] = bandwidth_limit_mbps or None
+        changes["bandwidth_limit_mbps"] = bandwidth_limit_mbps
+    if bandwidth_auto is not None:
+        jc.setdefault("bandwidth", {})["auto"] = bandwidth_auto
+        changes["bandwidth_auto"] = bandwidth_auto
     job.config = cfg
     links = {l.worker_id: l for l in s.scalars(select(m.JobWorker).where(m.JobWorker.job_id == job.id))}
     by_name = {w.name: w for w in s.scalars(select(m.Worker).where(m.Worker.id.in_(links.keys())))} if links else {}
@@ -216,6 +239,13 @@ def update_live(s: Session, job_id: int, user=None, ip=None, *, threads: dict[st
             raise JobError("число потоков должно быть >= 1")
         links[by_name[name].id].threads = n
         changes.setdefault("threads", {})[name] = n
+    for name, n in (download_threads or {}).items():
+        if name not in by_name:
+            raise NotFound(f"сервер {name!r} не входит в задание")
+        if n < 1:
+            raise JobError("download_threads должно быть >= 1")
+        links[by_name[name].id].download_threads = n
+        changes.setdefault("download_threads", {})[name] = n
     for name, rps in (worker_rate_limits or {}).items():
         if name not in by_name:
             raise NotFound(f"сервер {name!r} не входит в задание")
@@ -237,9 +267,10 @@ def add_server(s: Session, job_id: int, sc: ServerCfg, user=None, ip=None) -> tu
     w, tok = _upsert_worker(s, sc)
     link = s.get(m.JobWorker, (job.id, w.id))
     if link is None:
-        s.add(m.JobWorker(job_id=job.id, worker_id=w.id, threads=th, rate_limit_rps=sc.rate_limit_rps))
+        s.add(m.JobWorker(job_id=job.id, worker_id=w.id, threads=th, rate_limit_rps=sc.rate_limit_rps,
+                          download_threads=sc.download_threads, standby=sc.standby, enabled=not sc.standby))
     else:
-        link.enabled, link.threads = True, th
+        link.enabled, link.threads, link.standby = not sc.standby, th, sc.standby
     s.flush()
     refresh_desired(s, job)
     audit(s, user=user, action="server.add", target_type="worker", target_id=w.id, ip=ip,
@@ -335,7 +366,8 @@ def job_out(s: Session, job: m.Job, with_stats: bool = True) -> dict:
 
 
 ITEM_COLUMNS = ["id", "status", "reason_code", "http_status", "attempts", "worker", "title", "source_url",
-                "download_url", "mime", "size", "checksum", "local_path", "discovered_at", "downloaded_at"]
+                "download_url", "mime", "size", "checksum", "local_path", "discovered_at", "downloaded_at",
+                "dedup_of_item", "replica_uri"]
 
 
 def list_items(s: Session, job_id: int, *, status: str | None = None, worker: str | None = None,
@@ -343,10 +375,12 @@ def list_items(s: Session, job_id: int, *, status: str | None = None, worker: st
                limit: int = 100, offset: int = 0) -> tuple[list[dict], int]:
     limit = max(1, min(limit, 10000))
     f = (
-        select(m.FileRec.storage_path, m.FileRec.checksum, m.FileRec.downloaded_at, m.Download.item_id)
+        select(m.FileRec.storage_path, m.FileRec.checksum, m.FileRec.downloaded_at, m.FileRec.replica_uri,
+               m.FileRec.dedup_of, m.Download.item_id)
         .join(m.Download, m.Download.id == m.FileRec.download_id)
         .order_by(m.Download.item_id, m.FileRec.id.desc()).distinct(m.Download.item_id).subquery()
     )
+    canon_f, canon_d, canon_i = aliased(m.FileRec), aliased(m.Download), aliased(m.Item)      # оригинал, на который ссылается дубликат
     cond = [m.Item.job_id == job_id]
     if status:
         sts = [x.strip() for x in status.split(",") if x.strip()]
@@ -363,21 +397,25 @@ def list_items(s: Session, job_id: int, *, status: str | None = None, worker: st
     if q:
         like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         cond.append(m.MediaMetadata.title.ilike(like, escape="\\"))
-    base = (select(m.Item, m.MediaMetadata, m.Worker.name, f.c.storage_path, f.c.checksum, f.c.downloaded_at)
+    base = (select(m.Item, m.MediaMetadata, m.Worker.name, f.c.storage_path, f.c.checksum, f.c.downloaded_at,
+                   f.c.replica_uri, canon_i.external_id)
             .select_from(m.Item)
             .outerjoin(m.MediaMetadata, m.MediaMetadata.item_id == m.Item.id)
             .outerjoin(m.Worker, m.Worker.id == m.Item.worker_id)
-            .outerjoin(f, f.c.item_id == m.Item.id).where(and_(*cond)))
+            .outerjoin(f, f.c.item_id == m.Item.id)
+            .outerjoin(canon_f, canon_f.id == f.c.dedup_of).outerjoin(canon_d, canon_d.id == canon_f.download_id)
+            .outerjoin(canon_i, canon_i.id == canon_d.item_id).where(and_(*cond)))
     total = s.scalar(select(func.count()).select_from(base.with_only_columns(m.Item.id).subquery())) or 0
     rows = s.execute(base.order_by(m.Item.external_id).limit(limit).offset(offset)).all()
     out = []
-    for it, md, wname, path, checksum, dl_at in rows:
+    for it, md, wname, path, checksum, dl_at, replica, dup_item in rows:
         out.append({
             "id": it.external_id, "status": it.status, "reason_code": it.reason_code, "http_status": it.http_status,
             "attempts": it.attempts, "worker": wname, "title": md.title if md else None,
             "source_url": md.source_url if md else None, "download_url": md.download_url if md else None,
             "mime": md.mime if md else None, "size": md.size if md else None, "checksum": checksum,
             "local_path": path, "discovered_at": md.discovered_at if md else None, "downloaded_at": dl_at,
+            "dedup_of_item": dup_item, "replica_uri": replica,
         })
     return out, total
 

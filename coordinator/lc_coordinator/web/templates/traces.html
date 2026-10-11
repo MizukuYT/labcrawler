@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Трассировки · LabCrawler{% endblock %}
+{% block content %}
+<h1>Распределённая трассировка</h1>
+<p class="muted">Один трейс — жизненный цикл одного арендованного блока: аренда на координаторе → проверки и загрузки на агенте → progress/complete. Контекст передаётся заголовком <span class="mono">traceparent</span> (W3C Trace Context).</p>
+<form method="get" action="/traces" class="inline card">
+  <div><label for="tj">Задание</label>
+    <select id="tj" name="job"><option value="">все</option>{% for j in jobs %}<option value="{{ j.id }}" {% if job_id == j.id %}selected{% endif %}>#{{ j.id }} {{ j.name }}</option>{% endfor %}</select></div>
+  <div><button class="primary" type="submit">Показать</button></div>
+</form>
+<div class="scroll"><table>
+  <thead><tr><th>Трейс</th><th>Начало (UTC)</th><th class="num">Блок</th><th class="num">Задание</th><th class="num">Спанов</th><th>Участники</th><th class="num">Ошибок</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr><td class="mono"><a href="/traces/{{ r.trace_id }}">{{ r.trace_id[:12] }}…</a></td><td>{{ r.started_at | dt_h }}</td>
+      <td class="num">{{ r.chunk_id or "" }}</td><td class="num">{{ r.job_id or "" }}</td><td class="num">{{ r.spans }}</td>
+      <td>{{ r.services | join(", ") }}</td><td class="num">{% if r.errors %}<span class="badge ERROR">{{ r.errors }}</span>{% else %}0{% endif %}</td></tr>
+  {% else %}<tr><td colspan="7" class="muted">трейсов пока нет — они появляются, когда агенты берут блоки</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+{% endblock %}

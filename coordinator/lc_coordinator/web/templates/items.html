@@ -23,14 +23,14 @@
 </div>
 {% endif %}
 <div class="scroll"><table>
-  <thead><tr><th class="num">ID</th><th>Статус</th><th>Причина</th><th class="num">HTTP</th><th>Название</th><th class="num">Размер</th><th>Сервер</th><th>Путь</th></tr></thead>
+  <thead><tr><th class="num">ID</th><th>Статус</th><th>Причина</th><th class="num">HTTP</th><th>Название</th><th class="num">Размер</th><th>Сервер</th><th>Дубликат</th><th>Реплика</th><th>Путь</th></tr></thead>
   <tbody>
   {% for r in rows %}
     <tr><td class="num">{{ r.id }}</td><td><span class="badge {{ r.status }}">{{ r.status }}</span></td>
       <td class="mono">{{ r.reason_code or '' }}</td><td class="num">{{ r.http_status or '' }}</td>
       <td>{{ r.title or '' }}</td><td class="num">{{ r.size | bytes_h if r.size is not none else '' }}</td>
-      <td>{{ r.worker or '' }}</td><td class="mono">{{ r.local_path or '' }}</td></tr>
-  {% else %}<tr><td colspan="8" class="muted">ничего не найдено</td></tr>{% endfor %}
+      <td>{{ r.worker or '' }}</td><td>{% if r.dedup_of_item is not none %}ID {{ r.dedup_of_item }}{% endif %}</td><td class="mono">{{ r.replica_uri or '' }}</td><td class="mono">{{ r.local_path or '' }}</td></tr>
+  {% else %}<tr><td colspan="10" class="muted">ничего не найдено</td></tr>{% endfor %}
   </tbody>
 </table></div>
 <div class="pager">

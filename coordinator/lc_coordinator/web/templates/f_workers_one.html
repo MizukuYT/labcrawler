@@ -6,16 +6,18 @@
   </div>
   <dl class="kv">
     <dt>Адрес</dt><dd>{{ w.host }}{% if w.addr %} <span class="muted">({{ w.addr }})</span>{% endif %}</dd>
-    <dt>Агент</dt><dd>{{ w.agent_version or '—' }}</dd>
+    <dt>Агент</dt><dd>{{ w.agent_version or '—' }}{% if w.build_id %} <span class="muted mono">сборка {{ w.build_id }}</span>{% endif %}</dd>
     <dt>Heartbeat</dt><dd>{{ w.heartbeat_age | ago_h }}</dd>
     <dt>Текущий блок</dt><dd class="mono">{% for c in w.chunks %}{{ c.start }}–{{ c.end }} (след. {{ c.next_id }}){% if not loop.last %}<br>{% endif %}{% else %}—{% endfor %}</dd>
     <dt>Потоки</dt><dd>{{ w.threads or '—' }}</dd>
     <dt>Активные проверки</dt><dd>{{ w.active_checks }}</dd>
-    <dt>Активные загрузки</dt><dd>{{ w.active_downloads }}</dd>
+    <dt>Активные загрузки</dt><dd>{{ w.active_downloads }}{% if w.download_queue is not none %} <span class="muted">(очередь: {{ w.download_queue }}, потоков: {{ w.download_threads or '—' }})</span>{% endif %}</dd>
+    {% if w.check_queue is not none %}<dt>Очередь проверок</dt><dd>{{ w.check_queue }} ID</dd>{% endif %}
     <dt>Скорость загрузки</dt><dd>{{ w.download_bps | rate_h }}</dd>
     <dt>CPU / load</dt><dd>{{ w.cpu | num_h(1) }}{% if w.cpu is not none %} %{% endif %} / {{ w.load1 | num_h(2) }}</dd>
     <dt>RAM</dt><dd>{{ w.ram_used | bytes_h }} из {{ w.ram_total | bytes_h }}</dd>
     <dt>Диск</dt><dd>свободно {{ w.disk_free | bytes_h }} из {{ w.disk_total | bytes_h }}</dd>
+    {% if w.forecast %}<dt>Прогноз диска</dt><dd>{% if w.forecast.eta_reserve_s is not none %}резерв будет исчерпан через <strong>{{ w.forecast.eta_reserve_s | dur_h }}</strong>, диск заполнится через {{ w.forecast.eta_full_s | dur_h }} <span class="muted">(расход {{ (w.forecast.slope_bps | abs) | rate_h }}, R² {{ w.forecast.r2 | num_h(2) }})</span>{% else %}место не убывает <span class="muted">(R² {{ w.forecast.r2 | num_h(2) }})</span>{% endif %}</dd>{% endif %}
     <dt>Сеть</dt><dd>↓ {{ w.net_in | rate_h }} · ↑ {{ w.net_out | rate_h }}</dd>
     <dt>Диск I/O</dt><dd>чтение {{ w.disk_read | rate_h }} · запись {{ w.disk_write | rate_h }}</dd>
     <dt>Ошибки</dt><dd>{{ w.errors }} <span class="muted">(повторов: {{ w.retries }})</span></dd>

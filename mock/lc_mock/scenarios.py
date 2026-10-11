@@ -67,6 +67,7 @@ class Config:
     hls_segments: int = 12
     hls_segment_bytes: int = 20000
     hls_init_bytes: int = 800
+    content_groups: int = 0               # >0: разные ID отдают одинаковое содержимое (группы по (id//10) % N)
 
 
 class State:

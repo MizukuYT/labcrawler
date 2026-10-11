@@ -9,6 +9,9 @@ COPY common ./common
 COPY coordinator ./coordinator
 COPY agent ./agent
 COPY mock ./mock
+# AGENT_REV нужен только для демонстрации автообновления агентов: даёт «новую сборку» кода агента без изменения исходников
+ARG AGENT_REV=
+RUN if [ -n "$AGENT_REV" ]; then echo "# build revision $AGENT_REV" >> agent/lc_agent/__init__.py; fi
 RUN pip install . && useradd --system --uid 10001 --create-home lc
 USER 10001
 CMD ["python", "-m", "lc_coordinator.serve"]
@@ -28,3 +31,17 @@ RUN chmod +x /usr/local/bin/agent-entrypoint.sh
 EXPOSE 22
 # sshd стартует от root (нужен только для демо SSH-шлюза), сам агент — от непривилегированного downloader
 ENTRYPOINT ["/usr/local/bin/agent-entrypoint.sh"]
+
+# «Чистый» сервер для проверки установки агента по SSH: sshd + Python/venv, агента на нём нет.
+# Координатор ставит агента сам (POST /api/workers/{id}/deploy): загружает пакет, создаёт virtualenv, запускает.
+FROM python:3.12-slim AS sshhost
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-server procps \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --uid 10003 --create-home --shell /bin/bash downloader \
+ && mkdir -p /run/sshd /data/videos && chown downloader:downloader /data/videos \
+ && printf '%s\n' 'PasswordAuthentication no' 'PermitRootLogin no' 'AllowUsers downloader' 'X11Forwarding no' \
+        'AllowTcpForwarding no' 'MaxAuthTries 3' > /etc/ssh/sshd_config.d/lc.conf
+COPY deploy/sshhost-entrypoint.sh /usr/local/bin/sshhost-entrypoint.sh
+RUN chmod +x /usr/local/bin/sshhost-entrypoint.sh
+EXPOSE 22
+ENTRYPOINT ["/usr/local/bin/sshhost-entrypoint.sh"]

@@ -18,8 +18,10 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from lc_common import signing
 from lc_coordinator import models as m
 from lc_coordinator.db import get_session
+from lc_coordinator.services.audit import emit_event
 
 SESSION_COOKIE = "lc_session"
 CSRF_HEADER = "X-CSRF-Token"
@@ -47,8 +49,14 @@ class Settings:
     require_wss: bool = True
     balancer_cpu_limit: float = 90.0         # выше — выдача блоков серверу приостанавливается
     balancer_ram_limit: float = 90.0
-    agent_dist_dir: str | None = None        # каталог с собранным wheel агента
     public_url: str | None = None            # адрес координатора для агентов
+    signing_master: bytes = b""              # мастер-секрет ключей подписи агентов (пусто — выводится из session_secret)
+    signing_mode: str = "optional"           # optional | required: подпись служебных сообщений агента (раздел 24)
+    node_id: str = ""                        # имя экземпляра координатора (режим высокой доступности)
+    node_url: str | None = None
+    trace_sample: float = 1.0                # доля блоков с трассировкой
+    otlp_endpoint: str | None = None         # OTLP/HTTP (JSON), например http://collector:4318/v1/traces
+    agent_ca_file: str | None = None         # CA-сертификат, который кладётся на сервер при установке агента по SSH
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -60,7 +68,18 @@ class Settings:
         if not secret:
             # эфемерный секрет: сессии не переживают рестарт, но дыры нет
             secret = pysecrets.token_urlsafe(48)
+        master = os.environ.get("LC_SIGNING_KEY")
+        mpath = os.environ.get("LC_SIGNING_KEY_FILE")
+        if not master and mpath and os.path.exists(mpath):
+            master = open(mpath, encoding="utf-8").read().strip()
+        mode = os.environ.get("LC_AGENT_SIGNING", "required")
+        if mode not in ("optional", "required"):
+            raise ValueError("LC_AGENT_SIGNING должен быть optional или required")
         return cls(
+            signing_master=(master or "").encode(), signing_mode=mode,
+            node_id=os.environ.get("LC_NODE_ID") or f"{os.uname().nodename if hasattr(os, 'uname') else os.environ.get('COMPUTERNAME', 'node')}-{os.getpid()}",
+            node_url=os.environ.get("LC_NODE_URL"), trace_sample=float(os.environ.get("LC_TRACE_SAMPLE", 1.0)),
+            otlp_endpoint=os.environ.get("LC_OTLP_ENDPOINT"), agent_ca_file=os.environ.get("LC_AGENT_CA_FILE"),
             session_secret=secret, secure_cookies=os.environ.get("LC_INSECURE_COOKIES") != "1",
             ssh_max_session_s=float(os.environ.get("LC_SSH_MAX_SESSION_S", 900)),
             ssh_idle_s=float(os.environ.get("LC_SSH_IDLE_S", 300)),
@@ -69,7 +88,7 @@ class Settings:
             require_wss=os.environ.get("LC_INSECURE_COOKIES") != "1",
             balancer_cpu_limit=float(os.environ.get("LC_BALANCER_CPU_LIMIT", 90)),
             balancer_ram_limit=float(os.environ.get("LC_BALANCER_RAM_LIMIT", 90)),
-            agent_dist_dir=os.environ.get("LC_AGENT_DIST"), public_url=os.environ.get("LC_PUBLIC_URL"))
+            public_url=os.environ.get("LC_PUBLIC_URL"))
 
 
 _ph = PasswordHasher()
@@ -222,7 +241,28 @@ def check_agent_api(x_agent_api: str | None) -> None:
         raise HTTPException(426, f"несовместимая версия API агента: {x_agent_api}")
 
 
+def signing_master(settings: Settings) -> bytes:
+    """Мастер-секрет подписи: отдельный секрет либо производный от секрета сессий."""
+    if settings.signing_master:
+        return settings.signing_master
+    return hmac.new(settings.session_secret.encode(), b"lc-agent-signing-master", hashlib.sha256).digest()
+
+
+def worker_signing_key(settings: Settings, w: m.Worker) -> bytes | None:
+    """Ключ подписи сервера (None, пока у сервера нет токена). Меняется вместе с токеном агента."""
+    if not w.token_hash:
+        return None
+    return signing.derive_key(signing_master(settings), str(w.id), w.token_hash)
+
+
+async def read_body(request: Request) -> bytes:
+    """Тело запроса читается асинхронно один раз (нужно для проверки подписи); FastAPI затем использует кэш."""
+    return await request.body()
+
+
 def current_worker(
+    request: Request,
+    body: bytes = Depends(read_body),
     authorization: str | None = Header(None),
     x_agent_api: str | None = Header(None),
     s: Session = Depends(get_session),
@@ -234,6 +274,23 @@ def current_worker(
     w = s.scalars(select(m.Worker).where(m.Worker.token_hash == token_hash)).first()
     if not w:
         raise HTTPException(401, "неверный токен агента")
+    st = _state(request)
+    request.state.worker_id = w.id
+    settings: Settings = st.settings
+    signed = signing.H_SIG in request.headers
+    if signed or settings.signing_mode == "required":
+        key = worker_signing_key(settings, w)
+        qs = request.url.query
+        path_qs = request.url.path + (f"?{qs}" if qs else "")
+        try:
+            nonce = signing.verify_request(key, request.method, path_qs, request.headers, body,
+                                           nonces=st.nonces, scope=str(w.id))
+        except signing.SignatureError as e:
+            emit_event(s, level="ERROR", op="agent.signature_rejected", worker_id=w.id, error_code=f"signature_{e.code}",
+                       result="rejected", message=f"{w.name}: подпись запроса отклонена ({e.code})")
+            s.commit()
+            raise HTTPException(401, f"подпись запроса отклонена: {e.code}") from None
+        request.state.sign_key, request.state.sign_nonce = key, nonce
     return w
 
 

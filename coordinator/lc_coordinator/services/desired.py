@@ -24,6 +24,8 @@ def compute_desired(s: Session, job: m.Job, w: m.Worker) -> dict:
     if link and link.rate_limit_rps:
         share = min(share, link.rate_limit_rps)
     dl_glob = jc.get("download_rate_limit_rps") or glob
+    repl = jc.get("replication") or {}
+    bw = jc.get("bandwidth") or {}
     return {
         "job_id": job.id,
         "threads": int(threads),
@@ -42,7 +44,19 @@ def compute_desired(s: Session, job: m.Job, w: m.Worker) -> dict:
         "job_state": job.state,
         "storage_path": w.storage_path,
         "min_free_space_gb": w.min_free_space_gb,
+        # раздел 24: отдельная очередь загрузок, пропускная способность, дедупликация, репликация
+        "download_threads": link.download_threads if link and link.download_threads else None,
+        "bandwidth_bps": int(link.bandwidth_bps) if (link and link.bandwidth_bps and bw.get("limit_mbps")) else None,
+        "dedup_mode": (jc.get("dedup") or {}).get("mode", "link"),
+        "replication": (_replication(repl) if repl.get("enabled") else None),
     }
+
+
+def _replication(r: dict) -> dict:
+    """Параметры репликации для агента: ключи — только ссылки (файлы/окружение самого агента)."""
+    keys = ("kind", "endpoint_url", "bucket", "prefix", "region", "access_key_ref", "secret_key_ref", "path",
+            "delete_local", "verify_tls", "max_concurrency")
+    return {k: r.get(k) for k in keys}
 
 
 def refresh_desired(s: Session, job: m.Job) -> None:

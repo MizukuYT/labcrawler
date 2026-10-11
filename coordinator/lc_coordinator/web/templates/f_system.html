@@ -1,0 +1,115 @@
+<h2>Кластер координаторов (высокая доступность)</h2>
+<p class="muted">Все экземпляры работают с одной БД; фоновые процессы (возврат аренд, предупреждения, автомасштабирование, контроллер скорости, уведомления) выполняет лидер. Ответил вам: <strong class="mono">{{ self_node }}</strong>.</p>
+<div class="scroll"><table>
+  <thead><tr><th>Узел</th><th>Роль</th><th>Состояние</th><th>Версия</th><th>Запущен (UTC)</th><th>Последний сигнал</th></tr></thead>
+  <tbody>
+  {% for n in nodes %}
+    <tr><td class="mono">{{ n.node_id }}{% if n.node_id == self_node %} <span class="muted">(этот)</span>{% endif %}</td>
+      <td>{% if n.is_leader %}<span class="badge ok">лидер</span>{% else %}<span class="badge">ведомый</span>{% endif %}</td>
+      <td>{% if n.alive %}<span class="badge online">в сети</span>{% else %}<span class="badge offline">нет сигнала</span>{% endif %}</td>
+      <td>{{ n.version or "—" }}</td><td>{{ n.started_at | dt_h }}</td><td>{{ n.age_s | ago_h }}</td></tr>
+  {% else %}<tr><td colspan="6" class="muted">узлы не зарегистрированы</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+
+<h2>Автоматическое обновление агентов</h2>
+<div class="row">
+  <span>Целевая сборка: <strong class="mono">{{ rollout.target_build }}</strong></span>
+  <span>Раскатка: {% if rollout.enabled %}<span class="badge ok">включена</span>{% else %}<span class="badge">выключена</span>{% endif %}</span>
+  <span class="muted">устаревших: {{ rollout.outdated }} · обновлено: {{ rollout.updated_total }}</span>
+  {% if rollout.enabled %}
+  <button data-post="/ui/system/rollout" data-body='{"enabled": false}'>Остановить раскатку</button>
+  {% else %}
+  <button class="primary" data-post="/ui/system/rollout" data-body='{"enabled": true, "reset_failures": true}' data-confirm="Агенты будут обновляться по одному: возвращают блоки, скачивают подписанный пакет и перезапускаются. Продолжить?">Включить раскатку</button>
+  {% endif %}
+</div>
+{% if rollout.current %}<p class="alert-info">Сейчас обновляется сервер с id <span class="mono">{{ rollout.current.worker_id }}</span>.</p>{% endif %}
+{% if rollout.failed_builds %}<p class="alert">Сборки, отклонённые раскаткой: {{ rollout.failed_builds | join(", ") }}</p>{% endif %}
+<div class="scroll"><table>
+  <thead><tr><th>Сервер</th><th>Состояние</th><th>Сборка агента</th><th>Актуальна</th><th>Ход обновления</th></tr></thead>
+  <tbody>
+  {% for w in rollout.workers %}
+    <tr><td>{{ w.name }}</td><td><span class="badge {{ w.status }}">{{ w.status }}</span></td><td class="mono">{{ w.build_id or "—" }}</td>
+      <td>{% if w.up_to_date %}<span class="badge ok">да</span>{% else %}<span class="badge retry_wait">нет</span>{% endif %}</td>
+      <td class="mono">{{ w.update_state or "" }}</td></tr>
+  {% else %}<tr><td colspan="5" class="muted">серверов нет</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+
+<h2>Квоты</h2>
+<p class="muted">Пусто — без ограничения. Квоты проверяются при создании и запуске заданий; объём (байты) проверяется в фоне и останавливает задания.</p>
+<div class="scroll"><table>
+  <thead><tr><th>Пользователь</th><th>Роль</th><th>Использовано</th>
+    <th>Незавершённых заданий</th><th>Выполняющихся</th><th>ID в задании</th><th>Серверов в задании</th><th>Объём, байт</th><th></th></tr></thead>
+  <tbody>
+  <tr><td colspan="2"><strong>по умолчанию</strong></td><td></td>
+    <td colspan="6"><form data-post="/ui/system/quota/default" class="inline">
+      {% for f in quota_fields %}<input name="{{ f }}" type="number" min="0" value="{{ default_quota.get(f, "") }}" aria-label="{{ f }} по умолчанию" placeholder="—">{% endfor %}
+      <button type="submit">Сохранить</button></form></td></tr>
+  {% for u in users %}
+    <tr><td>{{ u.username }}</td><td>{{ u.role }}</td>
+      <td class="mono">заданий {{ u.usage.active_jobs }} (выполняется {{ u.usage.running_jobs }}) · {{ u.usage.total_bytes | bytes_h }}</td>
+      <td colspan="6"><form data-post="/ui/system/quota/{{ u.id }}" class="inline">
+        {% for f in quota_fields %}<input name="{{ f }}" type="number" min="0" value="{{ u.quota.get(f, "") }}" aria-label="{{ f }} {{ u.username }}" placeholder="—">{% endfor %}
+        <button type="submit">Сохранить</button></form></td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+
+<h2>Каналы уведомлений</h2>
+<p class="muted">Предупреждения, завершение и сбои заданий, превышение квот, автомасштабирование и раскатка отправляются по почте, в Telegram или webhook (Slack/Discord/произвольный). Секреты — только ссылками на файлы или переменные окружения.</p>
+<div class="scroll"><table>
+  <thead><tr><th>Канал</th><th>Тип</th><th>Минимальный уровень</th><th>Состояние</th><th></th></tr></thead>
+  <tbody>
+  {% for c in channels %}
+    <tr><td>{{ c.name }}</td><td>{{ c.kind }}</td><td>{{ c.min_level }}</td><td>{% if c.enabled %}<span class="badge ok">включён</span>{% else %}<span class="badge">выключен</span>{% endif %}</td>
+      <td class="row">
+        <button data-post="/ui/system/channel/{{ c.id }}/test">Проверить</button>
+        <button data-post="/ui/system/channel/{{ c.id }}/toggle">{{ "Выключить" if c.enabled else "Включить" }}</button>
+        <button class="danger" data-post="/ui/system/channel/{{ c.id }}/delete" data-confirm="Удалить канал {{ c.name }}?">Удалить</button></td></tr>
+  {% else %}<tr><td colspan="5" class="muted">каналов нет</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+
+<details class="card"><summary>Добавить канал: почта</summary>
+  <form data-post="/ui/system/channel" class="inline">
+    <input type="hidden" name="kind" value="email">
+    <div><label for="en">Имя</label><input id="en" name="name" required maxlength="64"></div>
+    <div><label for="eh">SMTP-сервер</label><input id="eh" name="config::smtp_host" required></div>
+    <div><label for="ep">Порт</label><input id="ep" name="config::smtp_port" type="number" value="587" min="1" max="65535"></div>
+    <div><label for="es">Защита</label><select id="es" name="config::security"><option value="starttls">STARTTLS</option><option value="ssl">SSL</option><option value="none">нет</option></select></div>
+    <div><label for="eu">Пользователь</label><input id="eu" name="config::username"></div>
+    <div><label for="er">Ссылка на пароль</label><input id="er" name="config::password_ref" placeholder="/run/secrets/smtp_password"></div>
+    <div><label for="ef">От</label><input id="ef" name="config::from_addr" required placeholder="labcrawler@example.org"></div>
+    <div><label for="et">Кому (через запятую)</label><input id="et" name="config::to_addrs" required></div>
+    <div><button class="primary" type="submit">Добавить</button></div>
+  </form></details>
+<details class="card"><summary>Добавить канал: Telegram</summary>
+  <form data-post="/ui/system/channel" class="inline">
+    <input type="hidden" name="kind" value="telegram">
+    <div><label for="tn">Имя</label><input id="tn" name="name" required maxlength="64"></div>
+    <div><label for="tt">Ссылка на токен бота</label><input id="tt" name="config::bot_token_ref" required placeholder="/run/secrets/telegram_token"></div>
+    <div><label for="tc">Chat ID</label><input id="tc" name="config::chat_id" required></div>
+    <div><button class="primary" type="submit">Добавить</button></div>
+  </form></details>
+<details class="card"><summary>Добавить канал: webhook</summary>
+  <form data-post="/ui/system/channel" class="inline">
+    <input type="hidden" name="kind" value="webhook">
+    <div><label for="wn">Имя</label><input id="wn" name="name" required maxlength="64"></div>
+    <div><label for="wu">URL</label><input id="wu" name="config::url" required placeholder="https://hooks.example.org/…"></div>
+    <div><label for="wf">Формат</label><select id="wf" name="config::format"><option value="generic">JSON</option><option value="slack">Slack</option><option value="discord">Discord</option></select></div>
+    <div><label for="ws">Ссылка на ключ подписи</label><input id="ws" name="config::secret_ref"></div>
+    <div><button class="primary" type="submit">Добавить</button></div>
+  </form></details>
+
+<h3>Последние уведомления</h3>
+<div class="scroll"><table>
+  <thead><tr><th>Время</th><th>Канал</th><th>Тема</th><th>Статус</th><th class="num">Попыток</th><th>Ошибка</th></tr></thead>
+  <tbody>
+  {% for n in notifications %}
+    <tr><td>{{ n.created_at | dt_h }}</td><td>{{ n.channel }}</td><td>{{ n.subject }}</td>
+      <td><span class="badge {{ "ok" if n.status == "sent" else ("failed" if n.status == "failed" else "retry_wait") }}">{{ n.status }}</span></td>
+      <td class="num">{{ n.attempts }}</td><td class="mono">{{ n.last_error or "" }}</td></tr>
+  {% else %}<tr><td colspan="6" class="muted">уведомлений пока нет</td></tr>{% endfor %}
+  </tbody>
+</table></div>

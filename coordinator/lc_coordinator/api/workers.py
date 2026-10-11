@@ -10,7 +10,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from lc_common.schemas import (
-    CompleteReq, FailReq, HeartbeatReq, HeartbeatResp, LeasedChunk, ProgressReq, RegisterReq, RegisterResp,
+    CompleteReq, FailReq, HeartbeatReq, HeartbeatResp, LeasedChunk, ProgressReq, ReconcileReq, RegisterReq, RegisterResp,
+    ReplicasReq,
 )
 from lc_coordinator import models as m
 from lc_coordinator.db import get_session
@@ -18,6 +19,7 @@ from lc_coordinator.security import (
     CurrentUser, Role, check_agent_api, issue_enrollment_token, require_role, require_worker,
 )
 from lc_coordinator.services import balancer, ingest, leasing
+from lc_coordinator.services import forecast as forecastsvc
 from lc_coordinator.services import workers as wsvc
 from lc_coordinator.services.audit import audit, emit_event
 from lc_coordinator.services import alerts as alertsvc
@@ -36,26 +38,30 @@ def ip_of(request: Request) -> str | None:
 @router.post("/register", response_model=RegisterResp)
 def register(req: RegisterReq, request: Request, s: Session = Depends(get_session)):
     check_agent_api(request.headers.get("X-Agent-Api"))
-    return wsvc.register(s, req, ip_of(request))
+    return wsvc.register(s, req, ip_of(request), request.app.state.settings)
 
 
 @router.post("/{worker_id}/heartbeat", response_model=HeartbeatResp)
 def heartbeat(worker_id: uuid.UUID, req: HeartbeatReq, request: Request, w: m.Worker = Depends(require_worker),
               s: Session = Depends(get_session)):
-    return wsvc.heartbeat(s, w, req, ip_of(request))
+    return wsvc.heartbeat(s, w, req, ip_of(request), request.app.state.settings)
 
 
 @router.post("/{worker_id}/lease", response_model=LeasedChunk, responses={204: {"description": "нет работы"}})
 def lease(worker_id: uuid.UUID, request: Request, w: m.Worker = Depends(require_worker),
           s: Session = Depends(get_session)):
     cfg = request.app.state.settings
-    threads = (w.desired or {}).get("threads") or w.threads or 8
-    # не больше двух загрузок на поток: иначе сервер копит очередь файлов и не успевает их завершать
+    desired = w.desired or {}
+    threads = int(desired.get("threads") or w.threads or 8)
+    dl_threads = int(desired.get("download_threads") or max(1, min(threads, max(2, threads // 2))))
+    # не больше двух загрузок на поток; очередь загрузок ограничена (backpressure): иначе сервер копит файлы и не успевает
     policy = balancer.Policy(cpu_limit=cfg.balancer_cpu_limit, ram_limit=cfg.balancer_ram_limit,
-                             max_active_downloads=2 * int(threads))
+                             max_active_downloads=2 * threads, max_queued_downloads=4 * max(dl_threads, 2))
 
     def gate(worker: m.Worker) -> None:
         d = balancer.can_lease(wsvc.snapshot(s, worker), policy)
+        if d.allowed and forecastsvc.should_deny(forecastsvc.for_worker(s, worker, wsvc.db_now(s))):
+            d = balancer.Decision(False, "disk_forecast")      # место закончится в ближайшие секунды
         res = dict(worker.resources or {})
         if not d.allowed:
             if res.get("lease_denied") != d.reason:   # событие только при смене причины, без спама
@@ -72,17 +78,31 @@ def lease(worker_id: uuid.UUID, request: Request, w: m.Worker = Depends(require_
                        message=f"{worker.name}: выдача блоков возобновлена")
 
     try:
-        chunk = leasing.lease(s, w.id, gate=gate)
+        chunk = leasing.lease(s, w.id, gate=gate, trace_sample=cfg.trace_sample)
     except leasing.LeaseDenied as e:
         return Response(status_code=204, headers={"X-Lease-Denied": e.reason})
     if chunk is None:
         return Response(status_code=204)
+    if chunk.trace_id:      # аренда — корневой спан трейса блока; id корня выводится из trace_id
+        request.state.trace_id, request.state.span_id, request.state.span_is_root = chunk.trace_id, chunk.trace_id[:16], True
+        request.state.span_ctx = {"job_id": chunk.job_id, "chunk_id": chunk.chunk_id,
+                                  "attrs": {"attempt": chunk.attempt, "ids": chunk.range_end - chunk.range_start + 1,
+                                            "worker": w.name}}
     return chunk
 
 
+def _trace(request: Request, w: m.Worker, chunk_id: int, spans) -> None:
+    """Спаны агента -> общий буфер трассировки; контекст блока для серверного спана."""
+    request.state.span_ctx = {"chunk_id": chunk_id, "attrs": {"worker": w.name}}
+    store = getattr(request.app.state, "traces", None)
+    if store is not None and spans:
+        store.add_many([sp.model_dump() for sp in spans], worker_id=w.id, chunk_id=chunk_id)
+
+
 @router.post("/{worker_id}/progress")
-def progress(worker_id: uuid.UUID, req: ProgressReq, w: m.Worker = Depends(require_worker),
+def progress(worker_id: uuid.UUID, req: ProgressReq, request: Request, w: m.Worker = Depends(require_worker),
              s: Session = Depends(get_session)):
+    _trace(request, w, req.chunk_id, req.spans)
     try:
         return ingest.save_progress(s, w, req)
     except leasing.StaleLease as e:
@@ -91,8 +111,9 @@ def progress(worker_id: uuid.UUID, req: ProgressReq, w: m.Worker = Depends(requi
 
 
 @router.post("/{worker_id}/complete")
-def complete(worker_id: uuid.UUID, req: CompleteReq, w: m.Worker = Depends(require_worker),
+def complete(worker_id: uuid.UUID, req: CompleteReq, request: Request, w: m.Worker = Depends(require_worker),
              s: Session = Depends(get_session)):
+    _trace(request, w, req.chunk_id, req.spans)
     try:
         ch = leasing.complete(s, req.chunk_id, w.id, req.attempt)
     except leasing.StaleLease as e:
@@ -102,14 +123,31 @@ def complete(worker_id: uuid.UUID, req: CompleteReq, w: m.Worker = Depends(requi
 
 
 @router.post("/{worker_id}/fail")
-def fail(worker_id: uuid.UUID, req: FailReq, w: m.Worker = Depends(require_worker),
+def fail(worker_id: uuid.UUID, req: FailReq, request: Request, w: m.Worker = Depends(require_worker),
          s: Session = Depends(get_session)):
+    _trace(request, w, req.chunk_id, req.spans)
     try:
         ch = leasing.fail(s, req.chunk_id, w.id, req.attempt, req.error_code, req.next_id, req.message)
     except leasing.StaleLease as e:
         s.rollback()
         raise HTTPException(409, str(e)) from None
     return {"chunk_id": ch.id, "status": ch.status}
+
+
+@router.post("/{worker_id}/reconcile")
+def reconcile(worker_id: uuid.UUID, req: ReconcileReq, w: m.Worker = Depends(require_worker),
+              s: Session = Depends(get_session)):
+    """Сверка файлов на диске агента: возвращает материалы, уже загруженные другим сервером (копию можно удалить)."""
+    settled: list = []
+    dups = ingest.reconcile(s, w, req, settled)
+    return {"duplicates": dups, "settled": settled}
+
+
+@router.post("/{worker_id}/replicas")
+def replicas(worker_id: uuid.UUID, req: ReplicasReq, w: m.Worker = Depends(require_worker),
+             s: Session = Depends(get_session)):
+    """Результаты репликации файлов в объектное хранилище (раздел 24)."""
+    return {"saved": ingest.record_replicas(s, w, req)}
 
 
 # ------------------------------------------------------------- пользовательские методы
@@ -122,10 +160,17 @@ class WorkerPatch(BaseModel):
     min_free_space_gb: float | None = None   # резерв свободного места; ниже — выдача блоков приостанавливается
 
 
+def _out(s: Session, w: m.Worker, now: datetime) -> dict:
+    d = wsvc.worker_out(w, now, wsvc.current_chunks(s, w.id))
+    f = forecastsvc.for_worker(s, w, now)
+    d["disk_forecast"] = f.to_dict() if f else None       # прогноз заполнения диска (раздел 24)
+    return d
+
+
 @router.get("")
 def list_workers(user: CurrentUser = Depends(viewer), s: Session = Depends(get_session)):
     now = wsvc.db_now(s)
-    return [wsvc.worker_out(w, now, wsvc.current_chunks(s, w.id)) for w in s.scalars(select(m.Worker).order_by(m.Worker.name))]
+    return [_out(s, w, now) for w in s.scalars(select(m.Worker).order_by(m.Worker.name))]
 
 
 @router.get("/{worker_id}")
@@ -133,7 +178,7 @@ def get_worker(worker_id: uuid.UUID, user: CurrentUser = Depends(viewer), s: Ses
     w = s.get(m.Worker, worker_id)
     if not w:
         raise HTTPException(404, "сервер не найден")
-    return wsvc.worker_out(w, wsvc.db_now(s), wsvc.current_chunks(s, w.id))
+    return _out(s, w, wsvc.db_now(s))
 
 
 @router.patch("/{worker_id}")
@@ -144,7 +189,7 @@ def patch_worker(worker_id: uuid.UUID, req: WorkerPatch, request: Request, user:
         raise HTTPException(404, "сервер не найден")
     wsvc.patch_worker(s, w, user=user, ip=ip_of(request), **req.model_dump(exclude_none=True))
     s.commit()
-    return wsvc.worker_out(w, wsvc.db_now(s), wsvc.current_chunks(s, w.id))
+    return _out(s, w, wsvc.db_now(s))
 
 
 @router.get("/{worker_id}/metrics")
@@ -204,28 +249,57 @@ def rotate_token(worker_id: uuid.UUID, request: Request, user: CurrentUser = Dep
 
 
 @router.post("/{worker_id}/deploy")
-async def deploy_agent(worker_id: uuid.UUID, request: Request, user: CurrentUser = Depends(admin),
-                       s: Session = Depends(get_session)):
-    """Установка/обновление агента по SSH: wheel из каталога LC_AGENT_DIST."""
+async def deploy_agent(worker_id: uuid.UUID, request: Request, wait_s: float = Query(60.0, ge=0, le=300),
+                       user: CurrentUser = Depends(admin), s: Session = Depends(get_session)):
+    """Установка/обновление агента по SSH: пакет агента собирается из кода координатора (тот же, что у самообновления).
+
+    После запуска ждёт регистрацию и первый heartbeat агента (до `wait_s` секунд) и сообщает `registered`."""
+    import asyncio
     from pathlib import Path
 
+    from lc_common import bundle as agent_bundle
     from lc_coordinator.ssh import deploy
+    from lc_coordinator.services import rollout
 
     st = request.app.state.settings
     w = s.get(m.Worker, worker_id)
     if not w:
         raise HTTPException(404, "сервер не найден")
-    if not st.agent_dist_dir or not st.public_url:
-        raise HTTPException(409, "не настроены LC_AGENT_DIST и LC_PUBLIC_URL")
-    wheels = sorted(Path(st.agent_dist_dir).glob("labcrawler-*.whl"))
-    if not wheels:
-        raise HTTPException(409, "в LC_AGENT_DIST нет wheel-пакета агента")
+    if not st.public_url:
+        raise HTTPException(409, "не настроен LC_PUBLIC_URL (адрес координатора для агентов)")
+    data, build, _ = rollout.package()
+    try:
+        ca_pem = Path(st.agent_ca_file).read_text(encoding="utf-8") if st.agent_ca_file else None
+    except OSError as e:
+        raise HTTPException(409, f"не удалось прочитать сертификат УЦ LC_AGENT_CA_FILE ({type(e).__name__})") from None
+    reqs = list(agent_bundle.AGENT_REQUIREMENTS)
+    uses_repl = any(((j.config.get("job", {}) or {}).get("replication") or {}).get("enabled")
+                    for j in s.scalars(select(m.Job).join(m.JobWorker, m.JobWorker.job_id == m.Job.id)
+                                       .where(m.JobWorker.worker_id == w.id, m.Job.state.in_(("created", "running", "paused")))))
+    if uses_repl:
+        reqs += list(agent_bundle.OPTIONAL_REQUIREMENTS["replication"])
     token = issue_enrollment_token(s, w) if not w.token_hash else None
+    started = wsvc.db_now(s)
     s.commit()
     res = await deploy.install_or_update_agent(
-        request.app.state.ssh_connector, _target(w), wheel=wheels[-1], coordinator_url=st.public_url, agent_name=w.name,
-        storage_path=w.storage_path, enroll_token=token)
+        request.app.state.ssh_connector, _target(w), bundle=data, build_id=build, coordinator_url=st.public_url,
+        agent_name=w.name, storage_path=w.storage_path, enroll_token=token, ca_pem=ca_pem, requirements=tuple(reqs))
+    registered = False
+    if res.ok and wait_s:
+        end = asyncio.get_running_loop().time() + wait_s
+        while asyncio.get_running_loop().time() < end:
+            s.expire_all()
+            w2 = s.get(m.Worker, worker_id)
+            if w2 and w2.last_heartbeat_at and w2.last_heartbeat_at > started and w2.status == "online":
+                registered = True
+                break
+            await asyncio.sleep(1.0)
     audit(s, user=user, action="worker.deploy", target_type="worker", target_id=w.id, ip=ip_of(request),
-          details={"ok": res.ok, "steps": res.steps, "error": res.error})
+          details={"ok": res.ok, "steps": res.steps, "error": res.error, "build": build, "mode": res.mode,
+                   "registered": registered})
+    emit_event(s, level="INFO" if res.ok else "ERROR", op="worker.deploy", worker_id=w.id,
+               result="ok" if res.ok else "failed", message=f"установка агента на {w.name}: " +
+               (f"{res.mode}, сборка {build}" if res.ok else (res.error or "ошибка")))
     s.commit()
-    return {"ok": res.ok, "steps": res.steps, "error": res.error}
+    return {"ok": res.ok, "steps": res.steps, "error": res.error, "build_id": build, "mode": res.mode,
+            "registered": registered}

@@ -19,7 +19,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from lc_common.paths import is_inside_pure
-from lc_common.schemas import ItemResult, ProgressReq
+from lc_common.schemas import ItemResult, ProgressReq, ReconcileReq, ReplicasReq
 from lc_common.states import ItemStatus, merge_status
 from lc_coordinator import models as m
 from lc_coordinator.services import leasing
@@ -45,9 +45,11 @@ class Folded:
 def save_progress(s: Session, w: m.Worker, req: ProgressReq) -> dict:
     # 1. fencing + контрольная точка: устаревший агент отклоняется целиком (StaleLease -> 409)
     ch = leasing.checkpoint(s, req.chunk_id, w.id, req.attempt, req.next_id)
-    saved, duplicates = save_items(s, w, ch, req.items)
+    saved, duplicates, dedup = save_items(s, w, ch, req.items)
     # duplicates: ID, уже загруженные другим сервером; агент удаляет свою лишнюю копию
-    return {"saved": saved, "next_id": ch.next_id, "lease_expires_at": ch.lease_expires_at, "duplicates": duplicates}
+    # dedup: файлы с той же SHA-256, что и у ранее сохранённых на другом сервере (режим dedup=reference)
+    return {"saved": saved, "next_id": ch.next_id, "lease_expires_at": ch.lease_expires_at, "duplicates": duplicates,
+            "dedup": dedup}
 
 
 def _validate(s: Session, w: m.Worker, ch: m.RangeChunk, items: list[ItemResult]) -> None:
@@ -87,9 +89,10 @@ def _fold(items: list[ItemResult], existing_status: dict[int, str | None]) -> di
     return out
 
 
-def save_items(s: Session, w: m.Worker, ch: m.RangeChunk, items: list[ItemResult]) -> tuple[int, list[int]]:
+def save_items(s: Session, w: m.Worker, ch: m.RangeChunk,
+               items: list[ItemResult]) -> tuple[int, list[int], list[dict]]:
     if not items:
-        return 0, []
+        return 0, [], []
     _validate(s, w, ch, items)
     ids = sorted({i.external_id for i in items})
     rows = {i.external_id: i for i in s.scalars(
@@ -135,10 +138,45 @@ def save_items(s: Session, w: m.Worker, ch: m.RangeChunk, items: list[ItemResult
         s.execute(update(m.Item), updates)
     if meta_rows:
         _upsert_metadata(s, meta_rows)
+    dedup: list[dict] = []
     if dl_rows:
+        cands = [(r["item_id"], r["checksum"], r["bytes_total"]) for r in dl_rows
+                 if r.get("_file") and r.get("checksum")]
         _upsert_downloads(s, w, dl_rows)
+        if cands:
+            dedup = link_duplicates(s, w, ch.job_id, cands)
     s.flush()
-    return len(items), duplicates
+    return len(items), duplicates, dedup
+
+
+def link_duplicates(s: Session, w: m.Worker, job_id: int, cands: list[tuple[int, str, int | None]]) -> list[dict]:
+    """Дедупликация по SHA-256 (раздел 24): файл с той же суммой и размером, что у более раннего файла задания,
+    помечается дубликатом (`files.dedup_of`). Возвращает дубликаты, чей оригинал лежит на ДРУГОМ сервере."""
+    sums = {c for _, c, _ in cands}
+    rows = s.execute(
+        select(m.FileRec.id, m.FileRec.checksum, m.FileRec.size, m.FileRec.storage_path, m.FileRec.server_name,
+               m.FileRec.dedup_of, m.Download.item_id, m.Item.external_id)
+        .join(m.Download, m.Download.id == m.FileRec.download_id).join(m.Item, m.Item.id == m.Download.item_id)
+        .where(m.Item.job_id == job_id, m.FileRec.checksum.in_(sums)).order_by(m.FileRec.id)).all()
+    canon: dict[tuple, Any] = {}
+    for r in rows:
+        if r.dedup_of is None:
+            canon.setdefault((r.checksum, r.size), r)        # оригинал — самый ранний файл группы
+    mine = {c[0] for c in cands}
+    updates, cross = [], []
+    for r in rows:
+        c = canon.get((r.checksum, r.size))
+        if c is None or c.id == r.id or c.item_id == r.item_id or r.item_id not in mine or r.dedup_of == c.id:
+            continue
+        updates.append({"id": r.id, "dedup_of": c.id})
+        if c.server_name and c.server_name != w.name:
+            cross.append({"external_id": r.external_id, "of": {"server": c.server_name, "path": c.storage_path,
+                                                             "external_id": c.external_id, "size": c.size}})
+        emit_event(s, op="dedup.linked", worker_id=w.id, job_id=job_id, item_id=r.external_id, result="duplicate",
+                   message=f"ID {r.external_id}: файл совпадает по SHA-256 с ID {c.external_id}", data={"of": c.external_id})
+    if updates:
+        s.execute(update(m.FileRec), updates)
+    return cross
 
 
 def _upsert_metadata(s: Session, rows: list[dict]) -> None:
@@ -191,3 +229,58 @@ def _upsert_downloads(s: Session, w: m.Worker, rows: list[dict]) -> None:
             constraint="uq_files_download_path",
             set_={c: func.coalesce(getattr(fex, c), getattr(m.FileRec, c))
                   for c in ("size", "mime", "checksum", "server_name", "downloaded_at")}))
+
+
+def reconcile(s: Session, w: m.Worker, req: ReconcileReq, settled: list | None = None) -> list[dict]:
+    """Сверка «что лежит на диске агента» с реестром. Копия считается лишней, если материал этого задания уже подтверждён
+    как загруженный ДРУГИМ сервером: так убираются файлы, оставшиеся после гибели агента между загрузкой и отчётом.
+    Возвращает [{job_id, external_id}] для удаления на агенте; в `settled` (если передан список) складывает материалы,
+    уже подтверждённые за ЭТИМ сервером: агенту их повторно проверять не нужно."""
+    mine = {j for (j,) in s.execute(select(m.JobWorker.job_id).where(m.JobWorker.worker_id == w.id))}
+    wanted: dict[int, list[int]] = {}
+    for it in req.items:
+        if it.job_id in mine:
+            wanted.setdefault(it.job_id, []).append(it.external_id)
+    out: list[dict] = []
+    for jid, ids in wanted.items():
+        rows = s.execute(select(m.Item.external_id, m.Item.worker_id).where(
+            m.Item.job_id == jid, m.Item.external_id.in_(ids), m.Item.status == "completed",
+            m.Item.worker_id.is_not(None), m.Item.worker_id != w.id)).all()
+        if settled is not None:
+            settled += [{"job_id": jid, "external_id": ext} for (ext,) in s.execute(select(m.Item.external_id).where(
+                m.Item.job_id == jid, m.Item.external_id.in_(ids), m.Item.status == "completed", m.Item.worker_id == w.id))]
+        for ext, owner in rows:
+            out.append({"job_id": jid, "external_id": ext})
+            emit_event(s, level="WARNING", op="duplicate_download", worker_id=w.id, job_id=jid, item_id=ext,
+                       result="reconciled", message=f"ID {ext}: копия на {w.name} лишняя — материал уже загружен другим сервером")
+    return out
+
+
+def record_replicas(s: Session, w: m.Worker, req: ReplicasReq) -> int:
+    """Результаты репликации в объектное хранилище (раздел 24). Принимаются только файлы этого сервера."""
+    n = 0
+    now = s.scalar(select(func.clock_timestamp()))
+    for it in req.items:
+        for f in it.files:
+            if not is_inside_pure(w.storage_path, f.path):
+                emit_event(s, level="ERROR", op="path_rejected", worker_id=w.id, job_id=it.job_id, item_id=it.external_id,
+                           error_code="path_outside_storage", result="rejected", message="путь реплики вне каталога хранения")
+                continue
+            rec = s.scalars(
+                select(m.FileRec).join(m.Download, m.Download.id == m.FileRec.download_id)
+                .join(m.Item, m.Item.id == m.Download.item_id)
+                .where(m.Item.job_id == it.job_id, m.Item.external_id == it.external_id,
+                       m.FileRec.storage_path == f.path, m.FileRec.server_name == w.name).with_for_update()).first()
+            if rec is None:
+                continue
+            if f.error:
+                rec.replica_error = f.error[:128]
+            else:
+                rec.replica_uri, rec.replica_etag, rec.replicated_at, rec.replica_error = f.uri, (f.etag or "")[:80], now, None
+            n += 1
+        if it.files:
+            emit_event(s, level="WARNING" if any(f.error for f in it.files) else "INFO", op="replica.saved",
+                       worker_id=w.id, job_id=it.job_id, item_id=it.external_id,
+                       result="error" if any(f.error for f in it.files) else "ok",
+                       message=f"ID {it.external_id}: реплик сохранено {sum(1 for f in it.files if not f.error)}/{len(it.files)}")
+    return n
