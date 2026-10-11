@@ -192,7 +192,6 @@ async def test_stop_then_resume_keeps_checkpoints(fleet, mock):
         # поэтому повторная обработка безопасна: подтверждённые ID новому владельцу сообщаются (done_ids)
         assert s.query(m.RangeChunk).filter(m.RangeChunk.status == "leased").count() == 0
         assert s.query(m.RangeChunk).filter(m.RangeChunk.status == "queued").count() >= 1
-        assert s.query(m.Item).filter(m.Item.status == "completed").count() >= 0
     assert fleet.op("resume").json()["state"] == "running"
     await wait_for(lambda: completed(fleet), timeout=120, what="доработка после resume")
     assert Counter(i["status"] for i in fleet.items()) == expected_statuses(2000)
