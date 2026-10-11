@@ -15,6 +15,11 @@ _Session: sessionmaker[Session] | None = None
 
 
 def database_url() -> str:
+    """Строка подключения: DATABASE_URL_FILE (секрет в файле) > DATABASE_URL > TEST_DATABASE_URL."""
+    f = os.environ.get("DATABASE_URL_FILE")
+    if f and os.path.exists(f):
+        with open(f, encoding="utf-8") as fh:
+            return fh.read().strip()
     return os.environ.get("DATABASE_URL") or os.environ.get("TEST_DATABASE_URL") or DEFAULT_URL
 
 

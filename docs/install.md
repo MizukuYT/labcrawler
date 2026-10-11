@@ -1,0 +1,97 @@
+# Установка, запуск и обновление
+
+## Требования
+
+* Docker Desktop / Docker Engine 24+ с `docker compose` (демонстрационный стенд), либо Python 3.10+ и PostgreSQL 16 (ручная установка);
+* ~2 ГБ свободного места под образы и тестовые файлы.
+
+## 1. Быстрый старт: демонстрационный стенд (Docker Compose)
+
+```bash
+python -m venv .venv && .venv/Scripts/pip install -e ".[dev]"      # Linux/macOS: .venv/bin/pip
+python scripts/gen_secrets.py                                       # секреты в secrets/ (в .gitignore)
+docker compose -f deploy/compose.demo.yml up -d --build
+```
+
+Поднимаются: PostgreSQL, одноразовые `migrate` и `bootstrap`, координатор, TLS-прокси Caddy, mock-сервис и три агента
+(`agent-1/2/3` с 4/8/16 потоками, каждый с `sshd` для демонстрации SSH-шлюза).
+
+* Интерфейс: **https://localhost:8443** (сертификат внутреннего УЦ Caddy; корневой сертификат:
+  `docker compose -f deploy/compose.demo.yml exec caddy cat /data/caddy/pki/authorities/local/root.crt`).
+* Пароли пользователей `viewer`/`operator`/`administrator` создаются случайно и не печатаются:
+  ```bash
+  docker compose -f deploy/compose.demo.yml run --rm --no-deps --entrypoint cat bootstrap /demo/demo-users.txt
+  ```
+* Mock-сервис: `http://localhost:9000` (админ-API `/_admin/*`, см. [operator-guide.md](operator-guide.md)).
+* Остановка: `docker compose -f deploy/compose.demo.yml down` (`-v` — вместе с данными).
+
+Агенты в стенде работают **без root** (sshd стартует от root только для демо), живут в сети без выхода в интернет и видят
+только координатор (`https://coordinator-tls`, проверка сертификата по корневому сертификату Caddy) и mock.
+
+### Демонстрационный сценарий
+
+`python scripts/demo.py` (подробности — [demo-failover.md](demo-failover.md)) проходит 14 шагов раздела 23 спецификации
+и печатает PASS/FAIL по каждому.
+
+## 2. Ручная установка (без контейнеров)
+
+1. PostgreSQL 16: создайте БД и пользователя; строку подключения положите в файл (не в окружение):
+   `echo 'postgresql+psycopg://lc:ПАРОЛЬ@localhost:5432/lc' > /etc/lc/database_url && chmod 600 /etc/lc/database_url`.
+2. `pip install .` (или `pip install labcrawler-1.0.0-py3-none-any.whl`).
+3. Миграции: `DATABASE_URL_FILE=/etc/lc/database_url lc-admin migrate`.
+4. Пользователи: `LC_NEW_PASSWORD=… lc-admin create-user alice administrator` (или `--password-file`; пароль ≥ 10 символов).
+5. Координатор за TLS-прокси (Caddy/nginx; WebSocket и заголовок `X-Forwarded-Proto: https` обязательны):
+   ```bash
+   export DATABASE_URL_FILE=/etc/lc/database_url LC_SESSION_SECRET_FILE=/etc/lc/session_secret \
+          LC_SSH_KNOWN_HOSTS=/etc/lc/known_hosts LC_PUBLIC_URL=https://lc.example.org LC_AGENT_DIST=/opt/lc/dist
+   python -m lc_coordinator.serve        # слушает 0.0.0.0:8000
+   ```
+6. Агент на рабочем сервере (от **непривилегированного** пользователя):
+   ```bash
+   lc-agent --coordinator https://lc.example.org --name worker-01 --state-dir ~/lc-agent/state \
+            --storage /data/videos --enroll-token-file ~/lc-agent/enroll.token
+   ```
+   Токен регистрации выдаётся при создании сервера (одноразовый). Агент сохраняет свой токен в `state.json` (0600).
+   Можно ставить и обновлять агента из интерфейса по SSH (`POST /api/workers/{id}/deploy`, нужны `LC_AGENT_DIST` с wheel и `LC_PUBLIC_URL`).
+
+### Переменные окружения координатора
+
+| Переменная | Назначение |
+|---|---|
+| `DATABASE_URL_FILE` / `DATABASE_URL` | Строка подключения (файл предпочтительнее) |
+| `LC_SESSION_SECRET_FILE` / `LC_SESSION_SECRET` | Ключ подписи сессий (без него — эфемерный, сессии не переживают рестарт) |
+| `LC_SSH_KNOWN_HOSTS` | Файл known_hosts: проверка ключей серверов для SSH-шлюза обязательна |
+| `LC_SSH_INSECURE=1` | Только стенд: отключить проверку ключей хостов |
+| `LC_SSH_MAX_SESSION_S`, `LC_SSH_IDLE_S` | Срок и простой SSH-сессии (по умолчанию 900 и 300 с) |
+| `LC_INSECURE_COOKIES=1` | Только локальная отладка без TLS |
+| `LC_PUBLIC_URL`, `LC_AGENT_DIST` | Адрес для агентов и каталог с wheel для установки по SSH |
+| `LC_BIND`, `LC_PORT`, `LC_FORWARDED_IPS`, `LC_LOG_LEVEL` | Сетевые параметры и уровень журнала |
+
+## 3. Обновление
+
+1. Соберите wheel: `python -m build` (пакет `labcrawler`), либо пересоберите образы: `docker compose … build`.
+2. Резервная копия БД (`pg_dump`).
+3. Обновите координатор и выполните миграции (`lc-admin migrate`; миграции аддитивны и обратимы: `alembic downgrade`).
+   Подтверждённый прогресс хранится в БД и **не теряется**; блоки в работе вернутся в очередь по истечении аренды (≤ 45 с).
+4. Обновите агентов: из интерфейса/API `deploy` по SSH либо вручную. Протокол совместим в пределах мажорной версии (`X-Agent-Api: 1`);
+   агенты с другой версией получают предупреждение `agent_version_mismatch`. Рекомендуется обновлять агентов по одному:
+   остановленный агент возвращает блоки с контрольными точками, задание не останавливается.
+
+## 4. Ротация ключей и токенов
+
+* **Токен агента**: `POST /api/workers/{id}/rotate-token` (администратор) либо `lc-admin rotate-tokens --worker NAME --out-dir DIR`
+  (`--all` — все): старый токен отзывается сразу, новый одноразовый токен регистрации записывается в файл; доставьте его агенту
+  (deploy по SSH или вручную) и перезапустите агента.
+* **Ключ SSH шлюза**: сгенерируйте новую пару, добавьте открытый ключ в `authorized_keys` серверов, замените файл секрета,
+  удалите старый ключ с серверов.
+* **Секрет сессий**: смените `LC_SESSION_SECRET_FILE` и перезапустите координатор (все пользователи войдут заново).
+* **Пароль пользователя**: `lc-admin reset-password NAME --password-file F`.
+
+## 5. Тесты
+
+```bash
+docker compose up -d postgres                     # PostgreSQL для тестов (порт 5433)
+pytest                                            # модульные, интеграционные, отказоустойчивость
+pytest -m docker                                  # развёртывание в Docker Compose (долго)
+pytest -m load                                    # нагрузочные тесты
+```

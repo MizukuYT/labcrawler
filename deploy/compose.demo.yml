@@ -1,0 +1,148 @@
+# Демонстрационный стенд: PostgreSQL, миграции, координатор за TLS (Caddy), mock-сервис и три агента (4/8/16 потоков).
+#   python scripts/gen_secrets.py
+#   docker compose -f deploy/compose.demo.yml up -d --build
+#   https://localhost:8443   (сертификат внутреннего УЦ Caddy; пароли: docker compose ... cp, см. docs/install.md)
+name: labcrawler
+
+x-app: &app
+  build: { context: .., dockerfile: deploy/Dockerfile, target: app }
+  image: labcrawler/app:1.0.0
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: lc
+      POSTGRES_DB: lc
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [db]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lc -d lc"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    <<: *app
+    restart: "no"
+    command: ["python", "-m", "lc_coordinator.cli", "migrate"]
+    environment: { DATABASE_URL_FILE: /run/secrets/database_url }
+    secrets: [database_url]
+    networks: [db]
+    depends_on: { postgres: { condition: service_healthy } }
+
+  bootstrap:
+    <<: *app
+    restart: "no"
+    user: "0:0"
+    command: ["python", "-m", "lc_coordinator.cli", "bootstrap-demo", "--agents", "3", "--ids", "5000", "--out-dir", "/demo"]
+    environment: { DATABASE_URL_FILE: /run/secrets/database_url }
+    secrets: [database_url]
+    volumes: [demo:/demo]
+    networks: [db]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+
+  coordinator:
+    <<: *app
+    command: ["python", "-m", "lc_coordinator.serve"]
+    environment:
+      DATABASE_URL_FILE: /run/secrets/database_url
+      LC_SESSION_SECRET_FILE: /run/secrets/session_secret
+      LC_SSH_KNOWN_HOSTS: /run/secrets/known_hosts
+      LC_PUBLIC_URL: https://coordinator-tls
+      LC_FORWARDED_IPS: "*"
+    secrets:
+      - database_url
+      - session_secret
+      - known_hosts
+      - source: worker_key
+        target: worker-key
+        mode: 0400
+    networks: [db, backend]
+    depends_on:
+      bootstrap: { condition: service_completed_successfully }
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["8443:443", "8080:80"]
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    networks:
+      frontend: {}
+      backend: { aliases: [coordinator-tls] }
+    depends_on: [coordinator]
+
+  mock:
+    <<: *app
+    command: ["uvicorn", "lc_mock.server:app", "--host", "0.0.0.0", "--port", "9000", "--log-level", "warning"]
+    networks: [backend, frontend]
+    ports: ["9000:9000"]
+
+  agent-1: &agent
+    build: { context: .., dockerfile: deploy/Dockerfile, target: agent }
+    image: labcrawler/agent:1.0.0
+    restart: unless-stopped
+    hostname: agent-1
+    environment:
+      LC_COORDINATOR_URL: https://coordinator-tls
+      LC_AGENT_NAME: agent-1
+      LC_ENROLL_TOKEN_FILE: /demo/enroll/agent-1.token
+      LC_CA_FILE: /caddy-data/caddy/pki/authorities/local/root.crt
+    secrets: [authorized_keys, ssh_host_ed25519_key]
+    volumes:
+      - demo:/demo:ro
+      - caddy_data:/caddy-data:ro
+      - agent1_data:/data/videos
+      - agent1_state:/home/downloader/state
+    networks: [backend]
+    depends_on: [caddy, bootstrap]
+
+  agent-2:
+    <<: *agent
+    hostname: agent-2
+    environment:
+      LC_COORDINATOR_URL: https://coordinator-tls
+      LC_AGENT_NAME: agent-2
+      LC_ENROLL_TOKEN_FILE: /demo/enroll/agent-2.token
+      LC_CA_FILE: /caddy-data/caddy/pki/authorities/local/root.crt
+    volumes:
+      - demo:/demo:ro
+      - caddy_data:/caddy-data:ro
+      - agent2_data:/data/videos
+      - agent2_state:/home/downloader/state
+
+  agent-3:
+    <<: *agent
+    hostname: agent-3
+    environment:
+      LC_COORDINATOR_URL: https://coordinator-tls
+      LC_AGENT_NAME: agent-3
+      LC_ENROLL_TOKEN_FILE: /demo/enroll/agent-3.token
+      LC_CA_FILE: /caddy-data/caddy/pki/authorities/local/root.crt
+    volumes:
+      - demo:/demo:ro
+      - caddy_data:/caddy-data:ro
+      - agent3_data:/data/videos
+      - agent3_state:/home/downloader/state
+
+networks:
+  db: { internal: true }          # БД доступна только координатору
+  backend: { internal: true }     # агенты не имеют выхода в интернет: только координатор и целевой сервис (mock)
+  frontend: {}
+
+volumes: { pgdata: {}, caddy_data: {}, demo: {}, agent1_data: {}, agent2_data: {}, agent3_data: {}, agent1_state: {}, agent2_state: {}, agent3_state: {} }
+
+secrets:
+  db_password: { file: ../secrets/db_password }
+  database_url: { file: ../secrets/database_url }
+  session_secret: { file: ../secrets/session_secret }
+  worker_key: { file: ../secrets/worker-key }
+  known_hosts: { file: ../secrets/known_hosts }
+  authorized_keys: { file: ../secrets/authorized_keys }
+  ssh_host_ed25519_key: { file: ../secrets/ssh_host_ed25519_key }

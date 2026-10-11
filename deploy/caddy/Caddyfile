@@ -1,0 +1,25 @@
+# TLS-терминация для веб-интерфейса, API и WebSocket (внутренний УЦ Caddy: `tls internal`).
+# Для продакшена замените на публичный домен с автоматическим сертификатом или укажите свои cert/key.
+{
+	local_certs
+	skip_install_trust
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+localhost:443, coordinator-tls:443 {
+	tls internal
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	reverse_proxy coordinator:8000 {
+		header_up X-Forwarded-Proto https
+	}
+}
+
+:80 {
+	redir https://localhost:8443{uri} permanent
+}
