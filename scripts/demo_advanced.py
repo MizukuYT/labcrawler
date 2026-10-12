@@ -302,11 +302,27 @@ class Demo:
             {"name": "почта-демо", "kind": "email", "min_level": "INFO", "ops": ops,
              "config": {"smtp_host": "mock", "smtp_port": 1025, "security": "none", "from_addr": "labcrawler@example.org",
                         "to_addrs": ["ops@example.org"]}}]
-        ids = [self.c.post("/api/notifications/channels", json=s).json()["id"] for s in specs]
+        for old in self.c.get("/api/notifications/channels").json():          # повтор шага на том же стенде: каналы с теми же именами
+            if old["name"] in {s["name"] for s in specs}:
+                self.c.delete(f"/api/notifications/channels/{old['id']}")
+        ids = []
+        for s in specs:
+            r = self.c.post("/api/notifications/channels", json=s)
+            r.raise_for_status()
+            ids.append(r.json()["id"])
         assert all(self.c.post(f"/api/notifications/channels/{i}/test").json()["ok"] for i in ids)
-        self.c.post(f"/api/jobs/{self.job}/pause").raise_for_status()           # реальное событие job.pause
-        wait(lambda: self.job_json()["state"] == "paused", 90)
-        self.c.post(f"/api/jobs/{self.job}/resume").raise_for_status()
+        # реальные события job.start/job.pause/job.resume — на отдельном небольшом задании (основное к этому шагу может уже
+        # завершиться, и тогда его нельзя приостановить)
+        cfg = ("job: {range: {from: 0, to: 99}, threads: 2, url_template: \"http://mock:9000/{id}\", allowed_hosts: [mock]}\n"
+               "servers: [{name: notifydummy, host: none, ssh_user: u, ssh_key: /k, storage_path: /d, threads: 1}]\n")
+        nj = self.c.post("/api/jobs", json={"name": "notify", "config_yaml": cfg})
+        nj.raise_for_status()
+        nid = nj.json()["id"]
+        self.c.post(f"/api/jobs/{nid}/start").raise_for_status()
+        self.c.post(f"/api/jobs/{nid}/pause").raise_for_status()
+        wait(lambda: self.c.get(f"/api/jobs/{nid}").json()["state"] == "paused", 90)
+        self.c.post(f"/api/jobs/{nid}/resume").raise_for_status()
+        self.c.post(f"/api/jobs/{nid}/stop")
         def got():
             s = {k: httpx.get(f"{MOCK}/_sink/{k}", timeout=10).json() for k in ("webhook", "telegram", "mail")}
             return s if all(len(v) >= 3 for v in s.values()) else None
@@ -397,7 +413,7 @@ def main() -> int:
     ap.add_argument("--no-up", action="store_true")
     ap.add_argument("--skip-update", action="store_true")
     ap.add_argument("--only", default="", help="выполнить только указанные шаги, например A14,A15 (стенд должен работать: --no-up)")
-    ap.add_argument("--ids", type=int, default=12000)
+    ap.add_argument("--ids", type=int, default=40000)
     return Demo(ap.parse_args()).run()
 
 
