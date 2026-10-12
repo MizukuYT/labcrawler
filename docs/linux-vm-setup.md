@@ -238,7 +238,7 @@ ssh -t downloader@192.168.0.91 "echo '192.168.0.21 coordinator-tls mock' | sudo 
 3. Клоны полностью идентичны оригиналу, в том числе `machine-id`, по которому роутер опознаёт клиента DHCP: включённые вместе, они получат **один и тот же адрес**.
    Поэтому подготавливайте клоны **по одному**: включена только одна неподготовленная ВМ (адрес `192.168.0.91`, как у оригинала). С ноутбука:
    ```powershell
-   scp -i secretsworker-key scripts\vm_prepare_clone.sh downloader@192.168.0.91:/tmp/
+   scp -i secrets\worker-key scripts\vm_prepare_clone.sh downloader@192.168.0.91:/tmp/
    ssh -t -i secrets\worker-key downloader@192.168.0.91 "sudo sh /tmp/vm_prepare_clone.sh labcrawler-w2"
    ```
    Скрипт задаёт имя хоста, новый `machine-id`, новые ключи хоста SSH, удаляет агента оригинала и скачанные файлы и перезагружает ВМ. После перезагрузки адрес будет другим
