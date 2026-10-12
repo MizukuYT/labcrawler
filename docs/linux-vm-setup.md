@@ -244,7 +244,10 @@ ssh -t downloader@192.168.0.91 "echo '192.168.0.21 coordinator-tls mock' | sudo 
    Скрипт задаёт имя хоста, новый `machine-id`, новые ключи хоста SSH, удаляет агента оригинала и скачанные файлы и перезагружает ВМ. После перезагрузки адрес будет другим
    (`hostname -I` на консоли). Следующий клон — то же с именем `labcrawler-w3` и т. д. Оригинал включайте последним.
 4. Если ВМ зависла на `Begin: Loading essential drivers…` — выключите питание (не «перезапустить») и запустите заново; бывает при нехватке памяти на компьютере с ВМ.
-5. Добавьте ключи хостов в `secrets/known_hosts` (`ssh-keyscan -t ed25519 <IP>`, сверьте отпечаток командой `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` на самой ВМ),
+5. Задайте клонам и оригиналу понятные имена `worker-1…worker-4` (они же видны в приглашении ВМ и в интерфейсе координатора):
+   `scp -i secrets\worker-key scripts\vm_set_hostname.sh downloader@<IP>:/tmp/` и
+   `ssh -t -i secrets\worker-key downloader@<IP> "sudo sh /tmp/vm_set_hostname.sh worker-1"` (на каждой ВМ своё имя; перезагрузка не нужна).
+6. Добавьте ключи хостов в `secrets/known_hosts` (`ssh-keyscan -t ed25519 <IP>`, сверьте отпечаток командой `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` на самой ВМ),
    перезапустите координаторы и запустите `scripts/vm_demo.py --server имя=адрес:потоки …` (см. заголовок скрипта).
 
 ## Остановка и повторное использование

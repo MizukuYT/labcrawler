@@ -54,3 +54,15 @@ def test_profile_is_taken_from_environment_by_the_real_entry_point(engine, pg_ur
     with Session(engine) as s:
         names = {w.name for w in s.query(m.Worker)}
     assert names == {"agent-1", "agent-2", "agent-3", "agent-4", "sshhost"}
+
+
+def test_zero_agents_profile_creates_only_users_for_real_servers(engine, pg_url, tmp_path):
+    """compose.vm.yml: реестр без контейнерных серверов и без пробного задания — в интерфейсе только настоящие серверы."""
+    db.init_db(pg_url)
+    args = Namespace(agents=0, ids=5000, chunk=250, mock_url="http://mock:9000", mock_host="mock", out_dir=str(tmp_path),
+                     profile="basic")
+    assert cli.cmd_bootstrap_demo(args) == 0
+    with Session(engine) as s:
+        assert s.query(m.Job).count() == 0 and s.query(m.Worker).count() == 0
+        assert {u.username for u in s.query(m.User)} == {"viewer", "operator", "administrator"}
+    assert (tmp_path / "demo-users.txt").read_text(encoding="utf-8").count(":") == 3

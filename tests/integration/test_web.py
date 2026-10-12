@@ -238,3 +238,16 @@ def test_html_forms_with_empty_fields_do_not_fail(lc_app, engine):
     assert c.get("/logs?job=&worker=&item=&level=&status=&q=&since=&until=").status_code == 200
     assert c.get("/?job=").status_code == 200 and c.get("/ui/f/workers?job=").status_code == 200
     assert c.get("/logs?item=abc").status_code == 422 and c.get("/logs?worker=zzz").status_code == 422
+
+
+def test_servers_show_real_hostname_and_address(lc_app, engine):
+    """Имя хоста и IP, о которых сообщил сам агент, видны на панели и в карточке сервера."""
+    jid, wid = seed_dashboard(engine)
+    with Session(engine) as s:
+        w = s.query(m.Worker).filter_by(name="w1").one()
+        w.resources = {**(w.resources or {}), "hostname": "worker-7"}
+        w.last_addr = "192.168.0.77"
+        s.commit()
+    c, _ = login_form(lc_app, "viewer")
+    for html in (c.get("/ui/f/workers").text, c.get(f"/ui/f/dashboard?job={jid}").text):
+        assert "192.168.0.77" in html and "worker-7" in html

@@ -305,7 +305,7 @@ class AgentRunner:
             agent_version=self.cfg.agent_version, resources=sysm.to_dict(), metrics=self._metrics(),
             active_checks=self.threads.active, active_downloads=self._active_downloads(),
             current_chunk_id=cur, config_version=self.config_version, build_id=self.build_id,
-            update_state=self.update_state)
+            update_state=self.update_state, addr=sysmetrics.own_address(self.cfg.coordinator_url))
         resp = await self.client.heartbeat(req)
         self.hb_ok = True
         if not self._boot_confirmed:

@@ -149,6 +149,10 @@ def cmd_bootstrap_demo(a) -> int:
                 create_user(s, r.name, pw, r)
                 creds.append(f"{r.name}: {pw}")
             _write_secret(out / "demo-users.txt", "\n".join(creds) + "\n")
+        if a.agents == 0:            # стенд только с настоящими серверами: пользователи есть, задания и контейнерных серверов нет
+            print(f"пользователи созданы, пароли записаны в {out}; задание не создаётся (--agents 0)")
+            s.commit()
+            return 0
         servers = "".join(
             f"  - {{name: agent-{i + 1}, host: agent-{i + 1}, ssh_port: 22, ssh_user: downloader, "
             f"ssh_key: /run/secrets/worker-key, threads: {t}, min_free_space_gb: 1, storage_path: /data/videos}}\n"

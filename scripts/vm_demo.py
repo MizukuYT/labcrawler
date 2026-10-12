@@ -78,8 +78,11 @@ def main() -> int:
     ap.add_argument("--fail-demo", action="store_true",
                     help="сценарий отказа: жёстко убить агента на сервере --victim во время задания, дождаться передачи блока, вернуть агента")
     ap.add_argument("--victim", help="имя сервера для сценария отказа (по умолчанию первый из --server)")
+    ap.add_argument("--live-server", metavar="ИМЯ=АДРЕС[:ПОТОКИ]",
+                    help="сервер, который добавляется К УЖЕ РАБОТАЮЩЕМУ заданию без его остановки (раздел 6.1, 18)")
     a = ap.parse_args()
     servers = [parse_server(t) for t in a.server]
+    live = parse_server(a.live_server) if a.live_server else None
     victim = next((s for s in servers if s.name == a.victim), servers[0]) if a.victim else servers[0]
 
     ca = Path(tempfile.mkdtemp()) / "root.crt"
@@ -129,7 +132,7 @@ def main() -> int:
             print("     ", dep)
             return 1
     if a.fail_demo:
-        return fail_demo(c, job, servers, victim, a)
+        return fail_demo(c, job, servers, victim, a, live)
     if not a.run:
         return 0
 
@@ -143,7 +146,23 @@ def main() -> int:
     return 0 if j["state"] == "completed" else 1
 
 
-def fail_demo(c: httpx.Client, job: int, servers: list[Srv], victim: Srv, a) -> int:
+def add_live_server(c: httpx.Client, job: int, s: Srv, check) -> None:
+    """Добавление сервера к работающему заданию: регистрация в задании, SSH-проверка, установка агента, первый блок."""
+    r = c.post(f"/api/jobs/{job}/servers", json={"name": s.name, "host": s.host, "ssh_port": 22, "ssh_user": "downloader",
+                                                  "ssh_key": "/run/secrets/worker-key", "threads": s.threads,
+                                                  "storage_path": "/data/videos", "min_free_space_gb": 2})
+    r.raise_for_status()
+    s.wid = r.json()["worker_id"]
+    print(f"[5] к работающему заданию добавлен сервер {s.name} ({s.host}, {s.threads} потоков); задание не останавливалось")
+    chk = c.post(f"/api/workers/{s.wid}/check").json()
+    dep = c.post(f"/api/workers/{s.wid}/deploy", params={"wait_s": 240}, timeout=900).json()
+    check(bool(chk.get("ok") and dep.get("ok") and dep.get("registered")),
+          f"{s.name}: SSH-проверка и установка агента ({dep.get('mode')}), агент зарегистрирован")
+    wait(lambda: psql(f"select 1 from range_chunks where job_id={job} and leased_by='{s.wid}'"), 180, 1)
+    check(c.get(f"/api/jobs/{job}").json()["state"] == "running", f"{s.name} получил блоки, задание всё время работало")
+
+
+def fail_demo(c: httpx.Client, job: int, servers: list[Srv], victim: Srv, a, live: Srv | None = None) -> int:
     """Отказ настоящего сервера: SIGKILL агента (без освобождения блока) + остановка службы, чтобы systemd не перезапустил его
     за 3 с (быстрее срока аренды). Аренда истекает, блок достаётся другому серверу; потом агент возвращается."""
     ok = True
@@ -154,7 +173,12 @@ def fail_demo(c: httpx.Client, job: int, servers: list[Srv], victim: Srv, a) -> 
         print(f"     {'PASS' if cond else 'FAIL'}  {text}", flush=True)
 
     c.post(f"/api/jobs/{job}/start").raise_for_status()
-    print(f"[4] задание #{job} запущено; жду, пока {victim.name} возьмёт блок и начнёт его обрабатывать…")
+    print(f"[4] задание #{job} запущено на {len(servers)} серверах")
+    if live:
+        wait(lambda: psql(f"select 1 from range_chunks where job_id={job} and next_id > range_start"), 120, 1)
+        add_live_server(c, job, live, check)
+        servers = servers + [live]
+    print(f"     жду, пока {victim.name} возьмёт блок и начнёт его обрабатывать…")
     held = wait(lambda: psql(f"select c.id, c.range_start, c.next_id from range_chunks c where c.job_id={job} and c.status='leased' "
                              f"and c.leased_by='{victim.wid}' and c.next_id > c.range_start"), 180, 1)
     cid = int(held.split("|")[0])
@@ -192,6 +216,9 @@ def fail_demo(c: httpx.Client, job: int, servers: list[Srv], victim: Srv, a) -> 
     print(f"     элементов/уникальных: {total}; завершено: {done}; файлов в реестре: {files}; элементов с несколькими файлами: {dup}")
     print("     video.mp4 / .part на дисках серверов: " + "; ".join(f"{k}: {v[0]}/{v[1]}" for k, v in disk.items()))
     check(j["state"] == "completed", "задание завершено")
+    if live:
+        check(int(psql(f"select count(*) from range_chunks where job_id={job} and status='done' and leased_by='{live.wid}'")) > 0,
+              f"добавленный на лету {live.name} выполнил блоки")
     check(total.split("|")[0] == total.split("|")[1] == str(a.ids + 1), f"каждый из {a.ids + 1} ID записан ровно один раз")
     check(done == files and dup == "0", "файлов столько же, сколько завершённых материалов; дублей нет")
     check(sum(int(v[0]) for v in disk.values()) >= int(files) - (0 if not a.with_containers else int(files)) and all(v[1] == "0" for v in disk.values()),

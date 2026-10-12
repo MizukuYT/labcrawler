@@ -26,7 +26,7 @@ def worker_vm(s: Session, w: m.Worker, now: datetime) -> dict:
     ram_t, ram_u = res.get("ram_total"), res.get("ram_used")
     fc = forecastsvc.for_worker(s, w, now)
     return {
-        "id": str(w.id), "name": w.name, "host": w.host, "addr": w.last_addr, "status": w.status,
+        "id": str(w.id), "name": w.name, "host": w.host, "addr": w.last_addr, "hostname": res.get("hostname"), "status": w.status,
         "agent_version": w.agent_version, "heartbeat_age": age,
         "chunks": [{"id": c.id, "job_id": c.job_id, "start": c.range_start, "end": c.range_end, "next_id": c.next_id}
                    for c in chunks],

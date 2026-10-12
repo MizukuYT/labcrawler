@@ -5,7 +5,7 @@
     {% if w.lease_denied %}<span class="badge retry_wait" title="выдача блоков приостановлена">{{ w.lease_denied }}</span>{% endif %}
   </div>
   <dl class="kv">
-    <dt>Адрес</dt><dd>{{ w.host }}{% if w.addr %} <span class="muted">({{ w.addr }})</span>{% endif %}</dd>
+    <dt>Адрес</dt><dd>{{ w.addr or w.host }}{% if w.hostname %} <span class="muted">({{ w.hostname }})</span>{% endif %}</dd>
     <dt>Агент</dt><dd>{{ w.agent_version or '—' }}{% if w.build_id %} <span class="muted mono">сборка {{ w.build_id }}</span>{% endif %}</dd>
     <dt>Heartbeat</dt><dd>{{ w.heartbeat_age | ago_h }}</dd>
     <dt>Текущий блок</dt><dd class="mono">{% for c in w.chunks %}{{ c.start }}–{{ c.end }} (след. {{ c.next_id }}){% if not loop.last %}<br>{% endif %}{% else %}—{% endfor %}</dd>

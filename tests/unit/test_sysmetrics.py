@@ -3,7 +3,7 @@ import time
 from lc_agent import sysmetrics
 
 KEYS = {"cpu_percent", "load1", "ram_total", "ram_used", "swap_used", "disk_total", "disk_free", "disk_read_bps",
-        "disk_write_bps", "net_in_bps", "net_out_bps", "open_files", "connections", "agent_uptime_s"}
+        "disk_write_bps", "net_in_bps", "net_out_bps", "open_files", "connections", "agent_uptime_s", "hostname"}
 
 
 def test_two_samples_have_nonnegative_rates(tmp_path):
@@ -33,3 +33,14 @@ def test_missing_psutil_features_do_not_raise(tmp_path, monkeypatch):
     s = sysmetrics.collect(tmp_path)
     assert s.swap_used is None and s.load1 is not None or s.load1 is None  # без исключений
     assert set(s.to_dict()) == KEYS
+
+
+def test_sample_reports_real_hostname_and_own_address(tmp_path):
+    """Интерфейс показывает имя хоста ОС и настоящий IP сервера (а не адрес шлюза/NAT, который видит координатор)."""
+    import socket
+
+    s = sysmetrics.collect(tmp_path)
+    assert s.hostname == socket.gethostname() and s.to_dict()["hostname"] == socket.gethostname()
+    assert sysmetrics.own_address("https://127.0.0.1:8443") == "127.0.0.1"      # адрес интерфейса на пути к координатору
+    assert sysmetrics.own_address("https://нет-такого-хоста.invalid:443") in (None,) or isinstance(
+        sysmetrics.own_address("https://нет-такого-хоста.invalid:443"), str)    # недоступное имя не роняет агента

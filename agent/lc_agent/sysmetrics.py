@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import socket
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -29,6 +30,7 @@ class SysSample:
     open_files: int | None = None
     connections: int | None = None
     agent_uptime_s: float | None = None
+    hostname: str | None = None            # имя хоста ОС (в интерфейсе рядом с именем сервера)
     _disk_r: int = 0
     _disk_w: int = 0
     _net_in: int = 0
@@ -36,6 +38,25 @@ class SysSample:
 
     def to_dict(self) -> dict:
         return {k: v for k, v in asdict(self).items() if not k.startswith("_") and k != "ts"}
+
+
+def own_address(coordinator_url: str | None = None) -> str | None:
+    """Собственный IP сервера: адрес интерфейса, через который идёт путь к координатору (пакеты не отправляются).
+    Координатор видит только адрес источника запроса (за NAT/шлюзом Docker это не настоящий адрес сервера)."""
+    from urllib.parse import urlparse
+
+    host, port = "10.255.255.255", 9
+    if coordinator_url:
+        p = urlparse(coordinator_url)
+        host, port = p.hostname or host, p.port or (443 if p.scheme == "https" else 80)
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect((host, port))
+        return s.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        s.close()
 
 
 def _safe(fn, default=None):
@@ -57,6 +78,7 @@ def _load1() -> float | None:
 def collect(storage_path: Path | str, prev: SysSample | None = None, proc: psutil.Process | None = None) -> SysSample:
     now = time.monotonic()
     s = SysSample(ts=now, agent_uptime_s=now - _START)
+    s.hostname = _safe(socket.gethostname)
     s.cpu_percent = _safe(lambda: psutil.cpu_percent(interval=None))
     s.load1 = _load1()
     vm = _safe(psutil.virtual_memory)

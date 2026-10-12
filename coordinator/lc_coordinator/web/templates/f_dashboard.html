@@ -51,11 +51,12 @@
 
 <h2>Серверы</h2>
 <div class="scroll"><table>
-  <thead><tr><th>Сервер</th><th>Состояние</th><th class="num">Потоки</th><th>Блок</th><th class="num">ID/с</th><th class="num">Загрузка</th><th class="num">CPU</th><th>Heartbeat</th></tr></thead>
+  <thead><tr><th>Сервер</th><th>Адрес</th><th>Состояние</th><th class="num">Потоки</th><th>Блок</th><th class="num">ID/с</th><th class="num">Загрузка</th><th class="num">CPU</th><th>Heartbeat</th></tr></thead>
   <tbody>
   {% for w in d.workers %}
     <tr>
       <td><a href="/workers/{{ w.id }}">{{ w.name }}</a></td>
+      <td class="mono">{{ w.addr or w.host }}{% if w.hostname and w.hostname != w.name %} <span class="muted">{{ w.hostname }}</span>{% endif %}</td>
       <td><span class="badge {{ w.status }}">{{ w.status }}</span></td>
       <td class="num">{{ w.active_checks }} / {{ w.threads or '—' }}</td>
       <td class="mono">{% for c in w.chunks %}{{ c.start }}–{{ c.end }}{% if not loop.last %}, {% endif %}{% else %}—{% endfor %}</td>
@@ -64,6 +65,6 @@
       <td class="num">{{ w.cpu | num_h(0) }}{% if w.cpu is not none %} %{% endif %}</td>
       <td>{{ w.heartbeat_age | ago_h }}</td>
     </tr>
-  {% else %}<tr><td colspan="8" class="muted">серверы не подключены</td></tr>{% endfor %}
+  {% else %}<tr><td colspan="9" class="muted">серверы не подключены</td></tr>{% endfor %}
   </tbody>
 </table></div>

@@ -1,9 +1,10 @@
-# Дополнение к compose.demo.yml: подключение НАСТОЯЩЕГО сервера в локальной сети (например, Linux в VirtualBox).
+# Дополнение к compose.demo.yml: стенд с НАСТОЯЩИМИ серверами в локальной сети (например, ВМ Linux в VirtualBox).
 #   docker compose -f deploy/compose.demo.yml -f deploy/compose.vm.yml up -d --build
 # Что меняется:
-#  * координаторы получают выход в сеть хоста (frontend): иначе они не доберутся до сервера по SSH (backend — internal);
-#  * LC_PUBLIC_URL — адрес координатора, который записывается в конфигурацию агента при установке по SSH. На сервере имена
-#    coordinator-tls и mock должны указывать на адрес этого компьютера в локальной сети (строки в /etc/hosts), см. docs/linux-vm-setup.md.
+#  * координаторы получают выход в сеть хоста (frontend): иначе они не доберутся до серверов по SSH (backend — internal);
+#  * LC_PUBLIC_URL — адрес координатора, который записывается в конфигурацию агента при установке по SSH. На серверах имена
+#    coordinator-tls и mock должны указывать на адрес этого компьютера в сети (строки в /etc/hosts), см. docs/linux-vm-setup.md;
+#  * контейнерные агенты agent-1..3 не запускаются, а реестр создаётся без них (--agents 0): в интерфейсе только настоящие серверы.
 x-lan-coordinator: &lan
   networks: [db, backend, frontend]
   environment:
@@ -12,3 +13,8 @@ x-lan-coordinator: &lan
 services:
   coordinator-1: *lan
   coordinator-2: *lan
+  bootstrap:
+    command: ["python", "-m", "lc_coordinator.cli", "bootstrap-demo", "--agents", "0", "--out-dir", "/demo"]
+  agent-1: { scale: 0 }
+  agent-2: { scale: 0 }
+  agent-3: { scale: 0 }
