@@ -15,6 +15,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import case, func, select, update
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -153,16 +154,21 @@ def link_duplicates(s: Session, w: m.Worker, job_id: int, cands: list[tuple[int,
     """Дедупликация по SHA-256 (раздел 24): файл с той же суммой и размером, что у более раннего файла задания,
     помечается дубликатом (`files.dedup_of`). Возвращает дубликаты, чей оригинал лежит на ДРУГОМ сервере."""
     sums = {c for _, c, _ in cands}
-    rows = s.execute(
-        select(m.FileRec.id, m.FileRec.checksum, m.FileRec.size, m.FileRec.storage_path, m.FileRec.server_name,
-               m.FileRec.dedup_of, m.Download.item_id, m.Item.external_id)
-        .join(m.Download, m.Download.id == m.FileRec.download_id).join(m.Item, m.Item.id == m.Download.item_id)
-        .where(m.Item.job_id == job_id, m.FileRec.checksum.in_(sums)).order_by(m.FileRec.id)).all()
-    canon: dict[tuple, Any] = {}
-    for r in rows:
-        if r.dedup_of is None:
-            canon.setdefault((r.checksum, r.size), r)        # оригинал — самый ранний файл группы
     mine = {c[0] for c in cands}
+
+    def files():
+        return (select(m.FileRec.id, m.FileRec.checksum, m.FileRec.size, m.FileRec.storage_path, m.FileRec.server_name,
+                       m.FileRec.dedup_of, m.Download.item_id, m.Item.external_id)
+                .join(m.Download, m.Download.id == m.FileRec.download_id).join(m.Item, m.Item.id == m.Download.item_id)
+                .where(m.Item.job_id == job_id, m.FileRec.checksum.in_(sums)))
+
+    # оригинал группы — самый ранний файл без dedup_of; берём по одному на группу, а не все файлы с такой суммой
+    # (иначе при множестве одинаковых файлов каждый пакет читал бы всю группу: квадратичный рост)
+    canon: dict[tuple, Any] = {
+        (r.checksum, r.size): r for r in s.execute(
+            files().where(m.FileRec.dedup_of.is_(None)).ext(distinct_on(m.FileRec.checksum, m.FileRec.size))
+            .order_by(m.FileRec.checksum, m.FileRec.size, m.FileRec.id)).all()}
+    rows = s.execute(files().where(m.Download.item_id.in_(mine)).order_by(m.FileRec.id)).all()
     updates, cross = [], []
     for r in rows:
         c = canon.get((r.checksum, r.size))

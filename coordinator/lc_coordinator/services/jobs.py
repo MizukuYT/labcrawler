@@ -42,7 +42,9 @@ def utcnow() -> datetime:
 def get_job(s: Session, job_id: int, lock: bool = False) -> m.Job:
     q = select(m.Job).where(m.Job.id == job_id)
     if lock:
-        q = q.with_for_update()
+        # FOR NO KEY UPDATE, а не FOR UPDATE: ключ задания не меняется, а вставка записей с внешним ключом на задание
+        # (элементы, события) берёт FOR KEY SHARE — с FOR UPDATE она ждала бы lease/complete и давала взаимоблокировки
+        q = q.with_for_update(key_share=True)
     job = s.scalars(q).first()
     if not job:
         raise NotFound(f"задание {job_id} не найдено")

@@ -186,3 +186,18 @@ def test_no_cap_means_no_limits_and_validation(env, engine):
     with Session(engine) as s:
         assert bandwidth.evaluate(s) == 0
     assert all(w["desired"].get("bandwidth_bps") is None for w in env.clients["viewer"][0].get("/api/workers").json())
+
+
+def test_idle_slack_stays_available_so_a_lone_server_keeps_the_whole_cap(env, engine):
+    """Единственный активный сервер при малой фактической скорости не должен получать долю меньше потолка (отдавать некому)."""
+    job_with_bw(env, engine, limit=80)
+    with Session(engine) as s:
+        for name in ("w2", "w3"):
+            s.query(m.Worker).filter_by(name=name).one().status = "offline"
+        bandwidth.evaluate(s)
+        s.commit()
+    set_res(engine, "w1", download_bps=1000.0)                                   # почти ничего не качает
+    with Session(engine) as s:
+        bandwidth.evaluate(s)
+        s.commit()
+    assert shares(engine)["w1"] == pytest.approx(80 * bandwidth.MBIT)            # весь потолок, а не «факт × 1,25»

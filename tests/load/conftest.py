@@ -44,8 +44,11 @@ class LoadEnv:
             subprocess.Popen([sys.executable, "-m", "uvicorn", "lc_mock.server:app", "--host", "127.0.0.1", "--port",
                               str(self.mock_port), "--log-level", "error", "--no-access-log"],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
-            subprocess.Popen([sys.executable, "-m", "lc_coordinator.serve"], env=env, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL),
+            # LC_LOAD_COORD_LOG=файл — сохранить журнал координатора (для разбора ответов 500)
+            subprocess.Popen([sys.executable, "-m", "lc_coordinator.serve"], env=env, **(
+                {"stdout": (lf := open(os.environ["LC_LOAD_COORD_LOG"], "ab")), "stderr": subprocess.STDOUT}
+                if os.environ.get("LC_LOAD_COORD_LOG")
+                else {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL})),
         ]
         _wait_http(f"{self.mock}/_admin/health")
         _wait_http(f"{self.coord}/api/health")

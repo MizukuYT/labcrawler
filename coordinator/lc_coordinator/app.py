@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from sqlalchemy.exc import DBAPIError, OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from lc_common.signing import NonceCache
 from lc_coordinator.protocol import AgentProtocolMiddleware
@@ -32,6 +33,11 @@ def create_app(settings: Settings | None = None, background: bool = True, fast_s
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        # число одновременно выполняемых запросов не больше размера пула БД (за вычетом фоновых задач): иначе потоки
+        # занимают соединения, ждут блокировок и исчерпывают пул (таймаут 30 с -> ошибки); лишние запросы ждут в очереди
+        import anyio.to_thread
+
+        anyio.to_thread.current_default_thread_limiter().total_tokens = int(os.environ.get("LC_REQUEST_THREADS", "32"))
         if background:
             await bg.start()
         yield
@@ -56,6 +62,7 @@ def create_app(settings: Settings | None = None, background: bool = True, fast_s
 
     @app.exception_handler(OperationalError)
     @app.exception_handler(DBAPIError)
+    @app.exception_handler(PoolTimeout)             # пул соединений занят дольше таймаута: перегрузка, а не ошибка сервера
     async def db_unavailable(request: Request, exc: Exception):
         # временная недоступность БД: агенты и UI повторят запрос, подтверждённые данные не теряются
         return JSONResponse({"detail": "база данных временно недоступна"}, status_code=503,

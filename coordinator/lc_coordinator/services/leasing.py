@@ -161,7 +161,7 @@ def _lock_job_of_chunk(s: Session, chunk_id: int) -> None:
 
 
 def _owned(s: Session, chunk_id: int, worker_id: uuid.UUID, attempt: int, *, allow_done: bool = False) -> m.RangeChunk:
-    ch = s.scalars(select(m.RangeChunk).where(m.RangeChunk.id == chunk_id).with_for_update()
+    ch = s.scalars(select(m.RangeChunk).where(m.RangeChunk.id == chunk_id).with_for_update(key_share=True)
                    .execution_options(populate_existing=True)).first()
     if ch is None:
         raise StaleLease(f"блок {chunk_id} не найден")

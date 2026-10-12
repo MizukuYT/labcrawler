@@ -2,23 +2,24 @@
   "api_large_range": {
     "ids": 300000,
     "agents": 30,
-    "elapsed_s": 88.1,
-    "ids_per_s": 3405,
-    "lease_p50_ms": 546.9,
-    "progress_p50_ms": 1275.9,
-    "complete_p50_ms": 1234.8,
-    "lease_p95_ms": 31285.7,
-    "progress_p95_ms": 4653.6,
-    "complete_p95_ms": 27601.8,
-    "lease_p99_ms": 31884.1,
-    "progress_p99_ms": 5304.6,
-    "complete_p99_ms": 27836.5,
+    "elapsed_s": 123.1,
+    "ids_per_s": 2437,
+    "stale_leases": 0,
+    "lease_p50_ms": 373.6,
+    "progress_p50_ms": 5300.2,
+    "complete_p50_ms": 450.3,
+    "lease_p95_ms": 1393.4,
+    "progress_p95_ms": 6349.1,
+    "complete_p95_ms": 1255.7,
+    "lease_p99_ms": 3470.2,
+    "progress_p99_ms": 7980.5,
+    "complete_p99_ms": 1471.5,
     "requests": {
-      "lease": 114,
+      "lease": 221,
       "progress": 600,
       "complete": 60
     },
-    "recorded_at": "2026-10-11 14:59:46"
+    "recorded_at": "2026-10-12 13:50:37"
   },
   "real_hundreds_of_threads": {
     "ids": 12000,
@@ -26,52 +27,52 @@
     "threads_per_agent": 40,
     "total_threads": 240,
     "mock_latency_ms": 100,
-    "elapsed_s": 261.3,
-    "ids_per_s": 46,
-    "mock_max_inflight": 160,
-    "mock_requests": 16800,
-    "recorded_at": "2026-10-11 15:04:15"
+    "elapsed_s": 266.3,
+    "ids_per_s": 45,
+    "mock_max_inflight": 208,
+    "mock_requests": 16802,
+    "recorded_at": "2026-10-12 13:55:12"
   },
   "real_slow_responses": {
     "ids": 2400,
     "mock_latency_ms": 1000,
     "total_threads": 300,
-    "elapsed_s": 86.4,
+    "elapsed_s": 85.7,
     "ids_per_s": 28,
     "failed": 0,
-    "recorded_at": "2026-10-11 15:05:47"
+    "recorded_at": "2026-10-12 13:56:42"
   },
   "real_mostly_missing": {
     "ids": 40000,
     "total_threads": 200,
-    "elapsed_s": 692.3,
-    "ids_per_s": 58,
+    "elapsed_s": 779.8,
+    "ids_per_s": 51,
     "not_found": 30118,
     "completed": 4000,
-    "recorded_at": "2026-10-11 15:17:25"
+    "recorded_at": "2026-10-12 14:09:49"
   },
   "real_external_rate_limit": {
     "ids": 4000,
     "mock_limit_rps": 60,
-    "share_429_first_quarter": 0.45,
-    "share_429_last_quarter": 0.161,
-    "total_429": 2833,
-    "elapsed_s": 295.0,
+    "share_429_first_quarter": 0.459,
+    "share_429_last_quarter": 0.242,
+    "total_429": 2796,
+    "elapsed_s": 300.2,
     "final": {
-      "completed": 329,
+      "skipped": 400,
+      "completed": 324,
       "forbidden": 188,
       "not_found": 3012,
-      "rate_limited": 71,
-      "skipped": 400
+      "rate_limited": 76
     },
-    "recorded_at": "2026-10-11 15:22:25"
+    "recorded_at": "2026-10-12 14:14:54"
   },
   "real_big_downloads": {
     "files": 10,
     "file_mb": 64,
     "total_mb": 640,
     "elapsed_s": 5.1,
-    "aggregate_mb_per_s": 125.3,
-    "recorded_at": "2026-10-11 15:22:34"
+    "aggregate_mb_per_s": 125.1,
+    "recorded_at": "2026-10-12 14:15:04"
   }
 }

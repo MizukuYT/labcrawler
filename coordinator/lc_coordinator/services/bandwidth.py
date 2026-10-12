@@ -125,6 +125,9 @@ def evaluate(s: Session, now: datetime | None = None) -> int:
             else:
                 demands[str(l.worker_id)] = None
         shares = fair_shares(cap, demands)
+        spare = cap - sum(shares.values())
+        if spare > 0 and shares:                 # неиспользованный остаток возвращается всем поровну: запас у каждого, сумма = потолок
+            shares = {k: v + spare / len(shares) for k, v in shares.items()}
         touched = False
         for l in online:
             new = max(FLOOR_BPS, shares[str(l.worker_id)])
