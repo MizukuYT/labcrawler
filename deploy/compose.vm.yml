@@ -1,0 +1,14 @@
+# Дополнение к compose.demo.yml: подключение НАСТОЯЩЕГО сервера в локальной сети (например, Linux в VirtualBox).
+#   docker compose -f deploy/compose.demo.yml -f deploy/compose.vm.yml up -d --build
+# Что меняется:
+#  * координаторы получают выход в сеть хоста (frontend): иначе они не доберутся до сервера по SSH (backend — internal);
+#  * LC_PUBLIC_URL — адрес координатора, который записывается в конфигурацию агента при установке по SSH. На сервере имена
+#    coordinator-tls и mock должны указывать на адрес этого компьютера в локальной сети (строки в /etc/hosts), см. docs/linux-vm-setup.md.
+x-lan-coordinator: &lan
+  networks: [db, backend, frontend]
+  environment:
+    LC_PUBLIC_URL: https://coordinator-tls:8443
+
+services:
+  coordinator-1: *lan
+  coordinator-2: *lan

@@ -18,8 +18,10 @@
 Всё проверено 2026-10-12 на текущем коде: pytest 656 пройдено / 1 пропущен; `pytest -m docker` 9/9; `pytest -m load` 6/6;
 `demo.py` 14/14; `demo_advanced.py` 15/15 одним прогоном; прогон ВСЕЙ системы на настоящем kinescope.io (`scripts/live_system_run.py`) — пройден.
 
-Осталось только то, что требует другой машины: Linux в VirtualBox (мост, openssh-server, python3-venv, ключ из `secrets/worker-key.pub`),
-добавить его IP в сертификат Caddy / `LC_PUBLIC_URL`, `known_hosts`, добавить сервер и установить агента кнопкой «Установить» (проверится путь `systemd --user`).
+Настоящий сервер (Ubuntu 24.04.5 в VirtualBox, 192.168.0.91) подключён и проверен 2026-10-12: установка агента по SSH (`systemd --user`),
+задание на четырёх серверах, отказ агента на ВМ и возврат (`scripts/vm_demo.py --fail-demo`). Запуск стенда с ВМ:
+`docker compose -f deploy/compose.demo.yml -f deploy/compose.vm.yml up -d --build`, затем `python scripts/vm_demo.py --host 192.168.0.91 --name labcrawler-w1 --fail-demo`.
+Нужны: правило брандмауэра Windows для портов 8443 и 9000, строка `<IP ноутбука> coordinator-tls mock` в `/etc/hosts` ВМ, ключ хоста ВМ в `secrets/known_hosts`.
 
 ## Известные тонкости окружения
 
