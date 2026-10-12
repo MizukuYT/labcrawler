@@ -18,10 +18,12 @@
 Всё проверено 2026-10-12 на текущем коде: pytest 656 пройдено / 1 пропущен; `pytest -m docker` 9/9; `pytest -m load` 6/6;
 `demo.py` 14/14; `demo_advanced.py` 15/15 одним прогоном; прогон ВСЕЙ системы на настоящем kinescope.io (`scripts/live_system_run.py`) — пройден.
 
-Настоящий сервер (Ubuntu 24.04.5 в VirtualBox, 192.168.0.91) подключён и проверен 2026-10-12: установка агента по SSH (`systemd --user`),
-задание на четырёх серверах, отказ агента на ВМ и возврат (`scripts/vm_demo.py --fail-demo`). Запуск стенда с ВМ:
-`docker compose -f deploy/compose.demo.yml -f deploy/compose.vm.yml up -d --build`, затем `python scripts/vm_demo.py --host 192.168.0.91 --name labcrawler-w1 --fail-demo`.
-Нужны: правило брандмауэра Windows для портов 8443 и 9000, строка `<IP ноутбука> coordinator-tls mock` в `/etc/hosts` ВМ, ключ хоста ВМ в `secrets/known_hosts`.
+Настоящие серверы (четыре ВМ Ubuntu 24.04.5 в VirtualBox: 192.168.0.91 — оригинал, 192.168.0.32/.55/.87 — клоны) подключены и проверены
+2026-10-12: установка агентов по SSH (`systemd --user`), задание на четырёх серверах, отказ агента и возврат
+(`scripts/vm_demo.py --fail-demo`). Запуск: `docker compose -f deploy/compose.demo.yml -f deploy/compose.vm.yml up -d --build`, затем
+`python scripts/vm_demo.py --server labcrawler-w1=192.168.0.91:6 --server labcrawler-w2=192.168.0.32:4 --server labcrawler-w3=192.168.0.55:8 --server labcrawler-w4=192.168.0.87:16 --victim labcrawler-w3 --ids 12000 --fail-demo`.
+Нужны: правило брандмауэра Windows для портов 8443 и 9000, строка `<IP ноутбука> coordinator-tls mock` в `/etc/hosts` каждой ВМ, ключи хостов ВМ в
+`secrets/known_hosts` (после правки — перезапуск координаторов). Адреса ВМ задаёт DHCP роутера: при смене адреса обновите команду и `known_hosts`.
 
 ## Известные тонкости окружения
 
