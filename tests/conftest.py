@@ -110,10 +110,23 @@ def mock_server():
 
     from lc_mock.server import app as mock_app
 
+    import asyncio
+
     port = _free_port()
     cfg = uvicorn.Config(mock_app, host="127.0.0.1", port=port, log_level="error", lifespan="off")
     server = uvicorn.Server(cfg)
-    th = threading.Thread(target=server.run, daemon=True)
+
+    def run():
+        # Selector, а не Proactor: в Windows сброс соединения клиентом во время accept (WinError 64, тесты жёстко убивают
+        # агентов) закрывает слушающий сокет Proactor, и все последующие тесты теряют mock
+        loop = asyncio.SelectorEventLoop()
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(server.serve())
+        finally:
+            loop.close()
+
+    th = threading.Thread(target=run, daemon=True)
     th.start()
     for _ in range(100):
         if server.started:

@@ -48,7 +48,7 @@ pytest -m load -s                  # нагрузочные тесты
 
 ## Документация
 
-[Архитектура](docs/architecture.md) · [Дополнительные задания (раздел 24)](docs/advanced-features.md) · [API](docs/api.md) · [Установка и обновление](docs/install.md) ·
+[Архитектура](docs/architecture.md) · [Дополнительные задания (раздел 24)](docs/advanced-features.md) · [API](docs/api.md) · [Установка и обновление](docs/install.md) · [Сервер на Linux в VirtualBox](docs/linux-vm-setup.md) ·
 [Руководство оператора](docs/operator-guide.md) · [Демонстрация и отказ сервера](docs/demo-failover.md) ·
 [Памятка студента (запуск, показ, защита)](docs/student-guide.md) · [Соответствие спецификации](docs/compliance.md) · [Схема БД](docs/db-schema.md) ·
 [Матрица требований](docs/test-matrix.md) · [Отчёт о нагрузке](docs/load-report.md) · [Ограничения](docs/limitations.md) ·

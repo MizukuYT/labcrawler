@@ -49,6 +49,8 @@ class Settings:
     require_wss: bool = True
     balancer_cpu_limit: float = 90.0         # выше — выдача блоков серверу приостанавливается
     balancer_ram_limit: float = 90.0
+    balancer_disk_io_limit_mbs: float | None = None   # МБ/с (чтение+запись): выше — выдача блоков приостанавливается (6.3)
+    balancer_net_limit_mbps: float | None = None      # Мбит/с (вход+выход): выше — выдача блоков приостанавливается (6.3)
     public_url: str | None = None            # адрес координатора для агентов
     signing_master: bytes = b""              # мастер-секрет ключей подписи агентов (пусто — выводится из session_secret)
     signing_mode: str = "optional"           # optional | required: подпись служебных сообщений агента (раздел 24)
@@ -88,6 +90,10 @@ class Settings:
             require_wss=os.environ.get("LC_INSECURE_COOKIES") != "1",
             balancer_cpu_limit=float(os.environ.get("LC_BALANCER_CPU_LIMIT", 90)),
             balancer_ram_limit=float(os.environ.get("LC_BALANCER_RAM_LIMIT", 90)),
+            balancer_disk_io_limit_mbs=float(os.environ["LC_BALANCER_DISK_IO_LIMIT_MBS"])
+            if os.environ.get("LC_BALANCER_DISK_IO_LIMIT_MBS") else None,
+            balancer_net_limit_mbps=float(os.environ["LC_BALANCER_NET_LIMIT_MBPS"])
+            if os.environ.get("LC_BALANCER_NET_LIMIT_MBPS") else None,
             public_url=os.environ.get("LC_PUBLIC_URL"))
 
 

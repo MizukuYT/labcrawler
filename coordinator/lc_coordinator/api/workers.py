@@ -55,8 +55,11 @@ def lease(worker_id: uuid.UUID, request: Request, w: m.Worker = Depends(require_
     threads = int(desired.get("threads") or w.threads or 8)
     dl_threads = int(desired.get("download_threads") or max(1, min(threads, max(2, threads // 2))))
     # не больше двух загрузок на поток; очередь загрузок ограничена (backpressure): иначе сервер копит файлы и не успевает
-    policy = balancer.Policy(cpu_limit=cfg.balancer_cpu_limit, ram_limit=cfg.balancer_ram_limit,
-                             max_active_downloads=2 * threads, max_queued_downloads=4 * max(dl_threads, 2))
+    policy = balancer.Policy(
+        cpu_limit=cfg.balancer_cpu_limit, ram_limit=cfg.balancer_ram_limit,
+        max_active_downloads=2 * threads, max_queued_downloads=4 * max(dl_threads, 2),
+        disk_io_limit_bps=cfg.balancer_disk_io_limit_mbs * 1_000_000 if cfg.balancer_disk_io_limit_mbs else None,
+        net_limit_bps=cfg.balancer_net_limit_mbps * 1_000_000 / 8 if cfg.balancer_net_limit_mbps else None)
 
     def gate(worker: m.Worker) -> None:
         d = balancer.can_lease(wsvc.snapshot(s, worker), policy)

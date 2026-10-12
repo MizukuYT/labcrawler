@@ -79,6 +79,24 @@ def test_overloaded_server_gets_no_blocks(env):
     assert a.lease().headers["X-Lease-Denied"] == "overloaded"
 
 
+def test_disk_io_and_network_load_pause_leasing(env):
+    """6.3: скорость дисковой подсистемы и занятость сети учитываются при выдаче блоков (пороги задаются настройками)."""
+    cfg = env.app.state.settings
+    cfg.balancer_disk_io_limit_mbs, cfg.balancer_net_limit_mbps = 100.0, 800.0      # 100 МБ/с; 800 Мбит/с = 100 МБ/с
+    a = env.agents["w3"]
+    a.heartbeat(resources={"disk_free": 100 * GB, "disk_read_bps": 80e6, "disk_write_bps": 40e6})     # 120 МБ/с > 100
+    r = a.lease()
+    assert r.status_code == 204 and r.headers["X-Lease-Denied"] == "disk_io"
+    a.heartbeat(resources={"disk_free": 100 * GB, "disk_read_bps": 10e6, "disk_write_bps": 10e6,
+                           "net_in_bps": 90e6, "net_out_bps": 30e6})                                  # сеть 120 МБ/с > 100
+    r = a.lease()
+    assert r.status_code == 204 and r.headers["X-Lease-Denied"] == "network"
+    a.heartbeat(resources={"disk_free": 100 * GB, "disk_read_bps": 10e6, "disk_write_bps": 10e6,
+                           "net_in_bps": 10e6, "net_out_bps": 10e6})
+    assert a.lease().status_code == 200
+    cfg.balancer_disk_io_limit_mbs = cfg.balancer_net_limit_mbps = None
+
+
 def test_tokens_are_per_worker(env):
     a, b = env.agents["w1"], env.agents["w2"]
     r = TestClient(env.app, base_url="https://testserver").post(
