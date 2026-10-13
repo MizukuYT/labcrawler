@@ -33,16 +33,7 @@ def main() -> int:
     s = vm_demo.parse_server(a.server)
     size = int(a.size_gb * GIB)
 
-    import tempfile
-
-    ca = Path(tempfile.mkdtemp()) / "root.crt"
-    ca.write_text(sh(*vm_demo.COMPOSE, "exec", "-T", "caddy", "cat", "/data/caddy/pki/authorities/local/root.crt").strip() + "\n", encoding="utf-8")
-    pw = dict(line.split(": ") for line in sh(*vm_demo.COMPOSE, "run", "--rm", "--no-deps", "--entrypoint", "cat", "bootstrap",
-                                              "/demo/demo-users.txt").strip().splitlines())["administrator"]
-    c = httpx.Client(base_url="https://localhost:8443", verify=str(ca), timeout=120)
-    r = c.post("/api/auth/login", json={"username": "administrator", "password": pw})
-    r.raise_for_status()
-    c.headers["X-CSRF-Token"] = r.json()["csrf_token"]
+    c = vm_demo.admin_client()
     s.wid = {w["name"]: w["id"] for w in c.get("/api/workers").json()}[s.name]
 
     # 1. скорость канала сервер -> ноутбук (256 МиБ по HTTP из mock)

@@ -144,8 +144,11 @@ def cmd_bootstrap_demo(a) -> int:
         existing = s.scalar(select(m.User.id).limit(1))
         creds = []
         if existing is None:
+            fixed = os.environ.get("LC_DEMO_PASSWORD")          # лабораторный стенд: один известный пароль вместо случайных
+            if fixed and len(fixed) < 10:
+                raise SystemExit("LC_DEMO_PASSWORD: не короче 10 символов")
             for r in Role:
-                pw = pysecrets.token_urlsafe(12)
+                pw = fixed or pysecrets.token_urlsafe(12)
                 create_user(s, r.name, pw, r)
                 creds.append(f"{r.name}: {pw}")
             _write_secret(out / "demo-users.txt", "\n".join(creds) + "\n")

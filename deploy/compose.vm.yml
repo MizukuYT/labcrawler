@@ -15,6 +15,8 @@ services:
   coordinator-2: *lan
   bootstrap:
     command: ["python", "-m", "lc_coordinator.cli", "bootstrap-demo", "--agents", "0", "--out-dir", "/demo"]
+    environment:
+      LC_DEMO_PASSWORD: ${LC_DEMO_PASSWORD:-}                  # один пароль для viewer/operator/administrator (пусто — случайные)
   agent-1: { scale: 0 }
   agent-2: { scale: 0 }
   agent-3: { scale: 0 }

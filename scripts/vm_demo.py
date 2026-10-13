@@ -62,10 +62,31 @@ def wait(fn, timeout: float, step: float = 1.0):
     raise TimeoutError("не дождались")
 
 
+def clean_storage(s: Srv) -> None:
+    """Каталог хранения сервера — только файлы прошлых показов: очищаем, чтобы проверка целостности считала файлы этого задания."""
+    vm(s, "find /data/videos -mindepth 1 -delete")
+    print(f"     {s.name}: каталог хранения /data/videos очищен (файлов: {vm(s, 'find /data/videos -type f | wc -l').strip()})", flush=True)
+
+
 def parse_server(text: str) -> Srv:
     name, rest = text.split("=", 1)
     host, _, thr = rest.partition(":")
     return Srv(name, host, int(thr or 8))
+
+
+def admin_client() -> httpx.Client:
+    """Вход администратором: пароль из secrets/demo-users.txt (его ведёт владелец стенда), иначе из тома стенда."""
+    ca = Path(tempfile.mkdtemp()) / "root.crt"
+    ca.write_text(sh(*COMPOSE, "exec", "-T", "caddy", "cat", "/data/caddy/pki/authorities/local/root.crt").strip() + "\n", encoding="utf-8")
+    local = ROOT / "secrets" / "demo-users.txt"
+    text = local.read_text(encoding="utf-8") if local.exists() and local.stat().st_size else \
+        sh(*COMPOSE, "run", "--rm", "--no-deps", "--entrypoint", "cat", "bootstrap", "/demo/demo-users.txt")
+    pw = dict(line.split(": ") for line in text.strip().splitlines())["administrator"]
+    c = httpx.Client(base_url="https://localhost:8443", verify=str(ca), timeout=120)
+    r = c.post("/api/auth/login", json={"username": "administrator", "password": pw})
+    r.raise_for_status()
+    c.headers["X-CSRF-Token"] = r.json()["csrf_token"]
+    return c
 
 
 def main() -> int:
@@ -85,14 +106,7 @@ def main() -> int:
     live = parse_server(a.live_server) if a.live_server else None
     victim = next((s for s in servers if s.name == a.victim), servers[0]) if a.victim else servers[0]
 
-    ca = Path(tempfile.mkdtemp()) / "root.crt"
-    ca.write_text(sh(*COMPOSE, "exec", "-T", "caddy", "cat", "/data/caddy/pki/authorities/local/root.crt").strip() + "\n", encoding="utf-8")
-    pw = dict(line.split(": ") for line in sh(*COMPOSE, "run", "--rm", "--no-deps", "--entrypoint", "cat", "bootstrap",
-                                              "/demo/demo-users.txt").strip().splitlines())["administrator"]
-    c = httpx.Client(base_url="https://localhost:8443", verify=str(ca), timeout=120)
-    r = c.post("/api/auth/login", json={"username": "administrator", "password": pw})
-    r.raise_for_status()
-    c.headers["X-CSRF-Token"] = r.json()["csrf_token"]
+    c = admin_client()
 
     httpx.post(f"{MOCK}/_admin/reset", timeout=15)
     httpx.post(f"{MOCK}/_admin/config", json={"latency_ms": 20, "file_size": 3 * 1024 * 1024, "slow_bps": 6 * 1024 * 1024}, timeout=15)
@@ -124,6 +138,7 @@ def main() -> int:
         print(f"[2] {s.name}: проверка SSH ok={chk.get('ok')} ({chk.get('latency_ms', 0):.0f} мс) {chk.get('error') or ''}")
         if not chk.get("ok"):
             return 1
+        clean_storage(s)
     for s in servers:
         dep = c.post(f"/api/workers/{s.wid}/deploy", params={"wait_s": 240}, timeout=900).json()
         print(f"[3] {s.name}: установка агента ok={dep.get('ok')} registered={dep.get('registered')} режим={dep.get('mode')} "
@@ -153,6 +168,7 @@ def add_live_server(c: httpx.Client, job: int, s: Srv, check) -> None:
                                                   "storage_path": "/data/videos", "min_free_space_gb": 2})
     r.raise_for_status()
     s.wid = r.json()["worker_id"]
+    clean_storage(s)
     print(f"[5] к работающему заданию добавлен сервер {s.name} ({s.host}, {s.threads} потоков); задание не останавливалось")
     chk = c.post(f"/api/workers/{s.wid}/check").json()
     dep = c.post(f"/api/workers/{s.wid}/deploy", params={"wait_s": 240}, timeout=900).json()
@@ -191,7 +207,8 @@ def fail_demo(c: httpx.Client, job: int, servers: list[Srv], victim: Srv, a, liv
          psql(f"select 1 from range_chunks where id={cid} and (leased_by is distinct from '{victim.wid}' or status<>'leased')"), 120, 1)
     dt = time.monotonic() - t0
     print(f"[6] аренда блока {cid} истекла через {dt:.0f} с (срок аренды 20 с + интервал проверки), блок возвращён в очередь")
-    check(dt >= 10, "блок не возвращён мгновенно: ждали истечения аренды, а не сообщения от агента")
+    by_lease = psql(f"select count(*) from events where chunk_id={cid} and op in ('lease.reaped','lease.expired')")
+    check(int(by_lease) > 0, "блок возвращён по истечении аренды (события lease.reaped/lease.expired), а не по сообщению от агента")
     new_owner = wait(lambda: psql(f"select w.name from range_chunks c join workers w on w.id=c.leased_by where c.id={cid} and w.id<>'{victim.wid}'"), 120, 1)
     print(f"     блок {cid} передан серверу {new_owner}")
     check(new_owner != victim.name, "блок продолжает другой сервер")
@@ -222,11 +239,18 @@ def fail_demo(c: httpx.Client, job: int, servers: list[Srv], victim: Srv, a, liv
     check(total.split("|")[0] == total.split("|")[1] == str(a.ids + 1), f"каждый из {a.ids + 1} ID записан ровно один раз")
     check(done == files and dup == "0", "файлов столько же, сколько завершённых материалов; дублей нет")
     check(a.with_containers or sum(int(v[0]) for v in disk.values()) == int(files), "все файлы реестра лежат на дисках серверов, ни одного лишнего")
-    orphans = {k: int(v[1]) for k, v in disk.items() if int(v[1])}
-    # у убитого агента мог остаться недокачанный .part: блок ушёл другому серверу, агент удалит такой файл сам через 15 минут
-    # (stale_part_s); на остальных серверах временных файлов быть не должно
-    check(all(k == victim.name for k in orphans), "временных .part нет нигде, кроме убитого сервера"
-          + (f" ({victim.name}: {orphans[victim.name]} шт., будут удалены агентом)" if victim.name in orphans else ""))
+    # Недокачанные .part могут остаться после отказа: у убитого агента и у сервера, которому передан блок (его повторная загрузка
+    # отменена, потому что материал уже скачан другим сервером). Это допустимо, если каждый такой материал завершён в реестре;
+    # агент удаляет остатки сам через 15 минут (stale_part_s).
+    leftovers = {}
+    for s in servers:
+        for path in vm(s, "find /data/videos -name '*.part'").split():
+            leftovers.setdefault(s.name, []).append(int(path.split("/")[3]))
+    unfinished = [i for ids in leftovers.values() for i in ids
+                  if psql(f"select status from items where job_id={job} and external_id={i}") != "completed"]
+    n_left = sum(len(v) for v in leftovers.values())
+    check(not unfinished, f"остатков .part: {n_left} ({', '.join(f'{k}: {len(v)}' for k, v in leftovers.items()) or 'нет'}); "
+                          "все они относятся к материалам, уже завершённым в реестре (потерь нет)")
     print("ИТОГ:", "все проверки пройдены" if ok else "ЕСТЬ ПРОВАЛЫ")
     return 0 if ok else 1
 
