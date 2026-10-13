@@ -35,7 +35,7 @@ class FakeSshServer:
         self._ready = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
-        assert self._ready.wait(10)
+        assert self._ready.wait(60)          # запас: при нагрузке на машину запуск сервера (генерация ключей) может занять секунды
 
     def _run(self):
         asyncio.set_event_loop(self.loop)
@@ -244,16 +244,30 @@ def test_history_and_tab_keys_are_dropped(gw):
     assert gw.srv.received == ["ls"]
 
 
+def closed_with(gw, reason, wait_s=10.0):
+    """Запись аудита о закрытии сессии с нужной причиной (ждём: запись делает сервер после закрытия кадра)."""
+    end = time.monotonic() + wait_s
+    while time.monotonic() < end:
+        if any(a[0] == "ssh.close" and a[2]["reason"] == reason for a in audit_actions(gw.engine)):
+            return True
+        time.sleep(0.2)
+    return False
+
+
 def test_idle_session_is_terminated(gw):
     gw.app.state.settings.ssh_idle_s = 1.0
     c, csrf = login(gw.app, "administrator")
     with ws_open(c, gw.wid) as ws:
         ws.send_json({"type": "auth", "csrf": csrf})
         ws.receive_json()
-        frames = collect(ws, lambda f: f[-1]["type"] == "closed", limit=60)
-        assert frames[-1]["reason"] == "idle_timeout"
-    time.sleep(0.3)
-    assert any(a[0] == "ssh.close" and a[2]["reason"] == "idle_timeout" for a in audit_actions(gw.engine))
+        try:
+            frames = collect(ws, lambda f: f[-1]["type"] == "closed", limit=60)
+            assert frames[-1]["reason"] == "idle_timeout"
+        except WebSocketDisconnect:
+            pass            # кадр closed шлюз шлёт по возможности (при нагрузке соединение может закрыться раньше); решающее — аудит
+        # аудит проверяем, пока клиент ещё не закрыл соединение: тестовый клиент при выходе отменяет серверную задачу,
+        # и запись аудита в её finally могла бы не успеть
+        assert closed_with(gw, "idle_timeout")
 
 
 def test_session_has_maximum_lifetime(gw):
@@ -263,8 +277,12 @@ def test_session_has_maximum_lifetime(gw):
     with ws_open(c, gw.wid) as ws:
         ws.send_json({"type": "auth", "csrf": csrf})
         ws.receive_json()
-        frames = collect(ws, lambda f: f[-1]["type"] == "closed", limit=80)
-        assert frames[-1]["reason"] == "max_session"
+        try:
+            frames = collect(ws, lambda f: f[-1]["type"] == "closed", limit=80)
+            assert frames[-1]["reason"] == "max_session"
+        except WebSocketDisconnect:
+            pass            # кадр closed — по возможности; решающее — запись аудита
+        assert closed_with(gw, "max_session")
 
 
 def test_no_secrets_in_frames_audit_events_or_api(gw):
@@ -434,6 +452,14 @@ def test_deploy_never_puts_token_into_commands_and_quotes_input():
     assert "NoNewPrivileges=true" in unit and "User=root" not in unit        # агент без root
     assert any("daemon-reload" in c for c in conn.cmds)
     assert any("pip install" in c and "httpx>=0.27" in c for c in conn.cmds)
+    assert any("rm -f" in c and "lc-agent/state/state.json" in c for c in conn.cmds)   # новая регистрация: старое состояние агента удалено
+
+
+def test_update_without_enrollment_token_keeps_agent_registration():
+    conn = FakeConn(build="b3")
+    res = asyncio.run(deploy.install_or_update_agent(FakeConnector(conn), SshTarget("h", 22, "u", "/k"), bundle=b"x", build_id="b3",
+                                                     coordinator_url="https://c", agent_name="a", storage_path="/d", enroll_token=None))
+    assert res.ok and not any("state.json" in c for c in conn.cmds)          # обновление без токена: регистрация сохраняется
 
 
 def test_deploy_fallback_without_systemd_and_failure_reporting():

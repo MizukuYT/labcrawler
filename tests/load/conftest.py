@@ -119,7 +119,8 @@ def servers_yaml(tmp: Path, n: int, threads: int, storage: bool = True) -> str:
         f"storage_path: '{(tmp / f'a{i:02d}' / 'storage').resolve()}'}}\n" for i in range(n))
 
 
-def job_yaml(mock: str, tmp: Path, *, to: int, chunk: int, agents: int, threads: int, rps: float = 100000, extra: str = "") -> str:
+def job_yaml(mock: str, tmp: Path, *, to: int, chunk: int, agents: int, threads: int, rps: float = 100000, extra: str = "",
+             req_timeout: int = 30) -> str:
     return (f"job:\n  range: {{from: 0, to: {to}}}\n  chunk_size: {chunk}\n  lease_seconds: 30\n  global_rate_limit_rps: {rps}\n"
-            f"  url_template: \"{mock}/{{id}}\"\n  allowed_hosts: [127.0.0.1]\n  request_timeout_seconds: 30\n"
+            f"  url_template: \"{mock}/{{id}}\"\n  allowed_hosts: [127.0.0.1]\n  request_timeout_seconds: {req_timeout}\n"
             f"  retry_base_delay_seconds: 0.1\n  retry_max_delay_seconds: 1\n{extra}servers:\n{servers_yaml(tmp, agents, threads)}")

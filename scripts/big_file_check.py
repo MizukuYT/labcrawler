@@ -1,4 +1,4 @@
-"""Загрузка одного большого файла (4 ГиБ) настоящим загрузчиком агента: память, контрольная сумма, время."""
+"""Загрузка одного большого файла (по умолчанию 4 ГиБ; аргумент — размер в ГиБ) настоящим загрузчиком агента: память, контрольная сумма, время."""
 import asyncio
 import os
 import socket
@@ -20,7 +20,7 @@ from lc_agent.downloader import download  # noqa: E402
 from lc_agent.ratelimit import Limiters  # noqa: E402
 from lc_mock.files import sha256_of  # noqa: E402
 
-SIZE = 4 * 1024 ** 3
+SIZE = int(float(sys.argv[1]) * 1024 ** 3) if len(sys.argv) > 1 else 4 * 1024 ** 3      # размер в ГиБ: python scripts/big_file_check.py 30
 
 
 def free_port():

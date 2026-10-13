@@ -33,6 +33,26 @@ def scan_completed(storage: Path, limit: int = 200_000) -> list[tuple[int, int]]
     return out
 
 
+def drop_stale_downloads(journal, storage: Path, older_than_s: float, busy, remove_dir) -> list[int]:
+    """Удалить недокачанные файлы (.part), которыми давно никто не занимается: агент погиб или перезапущен, блок ушёл другому
+    серверу, и здесь файл больше никогда не понадобится (иначе он занимал бы место вечно). `busy(item_id)` — ID, которым агент
+    занят сейчас (его блок у него) — такие не трогаем: загрузка может быть продолжена. Завершённые материалы не затрагиваются."""
+    dropped: list[int] = []
+    for e in journal.stale(older_than_s):
+        if busy(e.item_id):
+            continue
+        if Path(e.final_path).exists():                  # материал уже завершён: осталась лишь запись журнала
+            journal.remove(e.item_id)
+            continue
+        try:
+            remove_dir(Path(storage), e.item_id)
+        except OSError:
+            continue
+        journal.remove(e.item_id)
+        dropped.append(e.item_id)
+    return dropped
+
+
 def batches(items: list[tuple[int, int]], size: int = BATCH):
     for i in range(0, len(items), size):
         yield items[i:i + size]

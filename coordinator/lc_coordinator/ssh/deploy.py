@@ -139,6 +139,10 @@ async def install_or_update_agent(connector, target: SshTarget, *, bundle: bytes
 
     try:
         await run("mkdir", f"mkdir -p {q(base)}/state {q(base)}/app {q(storage_path)} ~/.config/systemd/user")
+        if enroll_token:
+            # выдан токен регистрации = сервер регистрируется заново (например, база координатора пересоздана): прежняя
+            # регистрация агента (токен и ключ подписи из старой базы) недействительна и не должна подхватываться
+            await run("reset_registration", f"rm -f {q(base)}/state/state.json")
         async with conn.start_sftp_client() as sftp:
             await _put_bytes(sftp, f"{base}/app/bundle-{build_id}.tar.gz", bundle)
             if enroll_token:

@@ -110,6 +110,14 @@ class Journal:
             self._db.execute("UPDATE downloads SET status=?, updated=? WHERE item_id=?", (status, time.time(), item_id))
             self._db.commit()
 
+    def stale(self, older_than_s: float) -> list[JournalEntry]:
+        """Недокачанные загрузки, к которым не прикасались дольше older_than_s секунд."""
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT {_COLS} FROM downloads WHERE status IN ('downloading','paused') AND updated < ? ORDER BY item_id",
+                (time.time() - older_than_s,)).fetchall()
+        return [self._row(r) for r in rows]
+
     def remove(self, item_id: int) -> None:
         with self._lock:
             self._db.execute("DELETE FROM downloads WHERE item_id=?", (item_id,))

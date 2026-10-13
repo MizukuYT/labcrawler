@@ -1,5 +1,5 @@
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
@@ -138,7 +138,7 @@ def seed_dashboard(engine, open_range=False):
                         "metrics": {"ids_per_s": 12.5, "download_bps": 2048, "final_errors": 3, "retries": 7,
                                     "http_status": {"200": 10, "404": 90}}}
         s.add(m.RangeChunk(job_id=job.id, range_start=0, range_end=99, next_id=40, status="leased", leased_by=w1.id,
-                           lease_expires_at=datetime.now(timezone.utc)))
+                           lease_expires_at=datetime.now(timezone.utc) + timedelta(hours=1)))   # аренда не истекает: фоновые циклы не вернут блок
         ch = s.query(m.RangeChunk).one()
         s.flush()
         for i, st in enumerate(["completed", "not_found", "failed", "skipped", "found"]):

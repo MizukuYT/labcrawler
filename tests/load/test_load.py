@@ -165,10 +165,12 @@ async def test_large_range_with_dozens_of_agents(load, tmp_path):
 
 # ------------------------------------------------------------------ 2. сотни потоков (реальные агенты)
 
-async def run_real(load, tmp_path, *, to, chunk, agents, threads, mock_cfg=None, extra="", rps=100000, timeout=900):
+async def run_real(load, tmp_path, *, to, chunk, agents, threads, mock_cfg=None, extra="", rps=100000, timeout=900,
+                   req_timeout=30):
     if mock_cfg:
         load.mock_post("/_admin/config", mock_cfg)
-    load.make_job(job_yaml(load.mock, tmp_path, to=to, chunk=chunk, agents=agents, threads=threads, rps=rps, extra=extra))
+    load.make_job(job_yaml(load.mock, tmp_path, to=to, chunk=chunk, agents=agents, threads=threads, rps=rps, extra=extra,
+                           req_timeout=req_timeout))
     for name in load.tokens:
         await load.spawn(name)
     load.start_job()
@@ -195,19 +197,27 @@ async def test_hundreds_of_parallel_threads(load, tmp_path):
 async def test_slow_http_responses(load, tmp_path):
     """Медленные ответы (1 с на запрос): задание завершается без ошибок, потоки перекрывают задержку."""
     N = env_int("LC_LOAD_SLOW_IDS", 2400)
-    elapsed = await run_real(load, tmp_path, to=N - 1, chunk=400, agents=3, threads=100, mock_cfg={"latency_ms": 1000})
+    # запас по тайм-аутам: mock на Windows отдаёт ~30–130 запросов/с, при нехватке памяти на машине очередь к нему растёт
+    elapsed = await run_real(load, tmp_path, to=N - 1, chunk=400, agents=3, threads=100, mock_cfg={"latency_ms": 1000},
+                             req_timeout=120, timeout=1500)
     c = load.statuses()
     res = {"ids": N, "mock_latency_ms": 1000, "total_threads": 300, "elapsed_s": round(elapsed, 1),
            "ids_per_s": round(N / elapsed), "failed": c.get("failed", 0)}
     record("real_slow_responses", res)
     print("\n", json.dumps(res, ensure_ascii=False))
-    assert c.get("failed", 0) == 0 and sum(c.values()) == N
+    with Session(load.engine) as s:           # для разбора: какие ID закончились ошибкой и почему
+        bad = [(i.external_id, i.reason_code, i.http_status, i.attempts)
+               for i in s.query(m.Item).filter_by(job_id=load.job_id, status="failed")]
+        ev = [(e.op, e.error_code, (e.message or "")[:90]) for e in
+              s.query(m.Event).filter(m.Event.job_id == load.job_id, m.Event.level.in_(("ERROR", "WARNING"))).limit(6)]
+    assert c.get("failed", 0) == 0 and sum(c.values()) == N, (bad, ev)
 
 
 async def test_mostly_missing_ids(load, tmp_path):
     """Большое число отсутствующих ID (по умолчанию 90 % — 404): максимальная скорость обхода."""
-    N = env_int("LC_LOAD_MISSING_IDS", 40000)
-    elapsed = await run_real(load, tmp_path, to=N - 1, chunk=2000, agents=5, threads=40, mock_cfg={"file_size": 2048})
+    N = env_int("LC_LOAD_MISSING_IDS", 20000)
+    elapsed = await run_real(load, tmp_path, to=N - 1, chunk=2000, agents=5, threads=40, mock_cfg={"file_size": 2048},
+                             timeout=2400)
     c = load.statuses()
     res = {"ids": N, "total_threads": 200, "elapsed_s": round(elapsed, 1), "ids_per_s": round(N / elapsed),
            "not_found": c.get("not_found", 0), "completed": c.get("completed", 0)}

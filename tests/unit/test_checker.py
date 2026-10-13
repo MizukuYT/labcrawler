@@ -220,3 +220,59 @@ async def test_download_url_on_foreign_host_is_not_requested():
 
     out, net = await run(h, 10)
     assert out.result.reason_code == "download_host_blocked" and len(net.log) == 1
+
+
+# ---- предпроверка файла (HEAD): временные сбои повторяются, как и проверка страницы (раздел 9, 13)
+
+def flaky_head(failures, error=None, status=503, retry_after=None):
+    """Первые `failures` запросов HEAD завершаются сетевой ошибкой (error) или статусом, затем — норма."""
+    state = {"n": 0}
+    ok = allowed_handler()
+
+    def h(req):
+        if req.method == "HEAD":
+            state["n"] += 1
+            if state["n"] <= failures:
+                if error:
+                    raise error
+                return httpx.Response(status, headers={"retry-after": str(retry_after)} if retry_after is not None else {})
+        return ok(req)
+    return h, state
+
+
+async def test_head_network_error_is_retried_then_queued():
+    h, state = flaky_head(2, error=httpx.ReadTimeout("slow"))
+    out, net = await run(h, 10)
+    assert out.result.status == "download_queued" and state["n"] == 3 and out.retries == 2
+
+
+async def test_head_503_is_retried_then_queued():
+    h, state = flaky_head(1, status=503)
+    out, _ = await run(h, 10)
+    assert out.result.status == "download_queued" and state["n"] == 2
+
+
+async def test_head_429_waits_for_retry_after_then_queued():
+    h, state = flaky_head(1, status=429, retry_after=3)
+    slept = []
+
+    async def sleep(d):
+        slept.append(d)
+
+    net = Net(h)
+    async with net.client() as c:
+        out = await check_id(c, 10, cfg(), limiters(), sleep=sleep, rng=random.Random(1))
+    assert out.result.status == "download_queued" and slept and slept[0] >= 3
+
+
+async def test_head_persistent_network_error_ends_failed_after_the_retry_limit():
+    h, state = flaky_head(99, error=httpx.ConnectError("down"))
+    out, _ = await run(h, 10, config=cfg(max_retries=3))
+    assert out.result.status == "failed" and out.result.reason_code == "preflight_network_error"
+    assert state["n"] == 4 and out.retries == 3                      # первая попытка + 3 повтора
+
+
+async def test_head_403_is_not_retried():
+    h, state = flaky_head(99, status=403)
+    out, _ = await run(h, 10)
+    assert out.result.status == "forbidden" and state["n"] == 1      # доступ запрещён: один запрос, без повторов и обходов

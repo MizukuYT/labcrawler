@@ -201,17 +201,36 @@ async def _decide(client, i, url, final_url, body, r, cfg: CheckCfg, limiters, a
     if not host_allowed(meta.direct_url, dl_hosts):
         out.result = _result(i, "skipped", "download_host_blocked", r.status_code, attempt, url, meta, final_url)
         return out
-    # предпроверка файла: HEAD (тип, размер, поддержка Range)
-    try:
-        hr, _, _ = await _follow(client, "HEAD", meta.direct_url, cfg, limiters.download, limiters, dl_hosts)
-    except Blocked as b:
-        out.result = _result(i, "skipped", "download_host_blocked" if b.code == "redirect_blocked" else b.code,
-                             r.status_code, attempt, url, meta, final_url)
-        return out
-    except httpx.HTTPError:
+    # предпроверка файла: HEAD (тип, размер, поддержка Range). Временные сбои (сеть, 429, 5xx) повторяются так же, как и проверка
+    # страницы: с экспоненциальной задержкой, jitter и Retry-After (раздел 9, 13); окончательная ошибка — только после лимита повторов
+    tries = 0
+    while True:
+        tries += 1
+        hr = None
+        retry_after: float | None = None
+        try:
+            hr, _, _ = await _follow(client, "HEAD", meta.direct_url, cfg, limiters.download, limiters, dl_hosts)
+        except Blocked as b:
+            out.result = _result(i, "skipped", "download_host_blocked" if b.code == "redirect_blocked" else b.code,
+                                 r.status_code, attempt, url, meta, final_url)
+            return out
+        except httpx.HTTPError:
+            limiters.download.record(None)
+        cls = classify_status(hr.status_code) if hr is not None else "network"
+        if cls not in ("network", "rate_limited", "retryable") or tries > cfg.max_retries:
+            break
+        if cls == "rate_limited":
+            retry_after = parse_retry_after(hr.headers.get("retry-after"), datetime.now(timezone.utc))
+            if retry_after is not None:
+                limiters.download.pause_for(retry_after)
+        delay = retry_delay(tries - 1, cfg.retry_base, cfg.retry_max, rng)
+        if retry_after is not None:
+            delay = max(delay, retry_after)
+        out.retries += 1
+        await sleep(delay)
+    if hr is None:
         out.result = _result(i, "failed", "preflight_network_error", r.status_code, attempt, url, meta, final_url)
         return out
-    cls = classify_status(hr.status_code)
     if cls in ("forbidden",):
         out.result = _result(i, "forbidden", f"file_http_{hr.status_code}", hr.status_code, attempt, url, meta, final_url)
         return out

@@ -676,7 +676,18 @@ class AgentRunner:
                 await self._reconcile_once()
             except (CoordinatorError, httpx.HTTPError, OSError) as e:
                 self.log.warning("сверка файлов не удалась", op="reconcile", error_code=type(e).__name__)
+            try:
+                dropped = await asyncio.to_thread(
+                    reconcile.drop_stale_downloads, self.journal, self.storage, self.cfg.stale_part_s, self._item_is_mine, remove_item_dir)
+                if dropped:
+                    self.log.info("удалены недокачанные файлы без владельца", op="reconcile", result="stale_part_removed", count=len(dropped))
+            except (OSError, ValueError) as e:
+                self.log.warning("очистка недокачанных файлов не удалась", op="reconcile", error_code=type(e).__name__)
             await self.sleep(self.cfg.reconcile_interval_s)
+
+    def _item_is_mine(self, item_id: int) -> bool:
+        """ID сейчас в работе у этого агента: скачивается или входит в один из его действующих блоков."""
+        return item_id in self.active_dl or any(not c.lost and c.chunk.range_start <= item_id <= c.chunk.range_end for c in self.ctxs)
 
     async def _reconcile_once(self) -> int:
         if not self.hb_ok:

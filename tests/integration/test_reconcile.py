@@ -135,3 +135,26 @@ async def test_reconcile_runs_by_itself_after_start(fleet_factory, mock, tmp_pat
     f.runners.pop("w1")
     await f.spawn("w1", reconcile_delay_s=0.3, reconcile_interval_s=1.0)         # перезапуск агента с теми же файлами
     await wait_for(lambda: not stray.exists(), timeout=60, what="фоновая сверка удалила лишнюю копию")
+
+
+async def test_orphaned_part_file_is_removed_by_the_agent_itself(fleet_factory, mock, tmp_path):
+    """Агент погиб посреди загрузки, блок ушёл другому серверу: недокачанный .part без владельца не лежит на диске вечно."""
+    import time
+
+    from lc_agent.journal import Journal
+
+    f = fleet_factory()
+    f.make_job(to=99, chunk=50, threads=(("w1", 4),))
+    st = f.base / "w1"
+    orphan = item_dir((st / "storage").resolve(), 7777)           # ID вне блоков этого агента
+    orphan.mkdir(parents=True)
+    (orphan / "video.mp4.part").write_bytes(b"x" * 1000)
+    j = Journal(st / "state" / "journal.db")
+    j.put(7777, {"item_id": 7777}, {}, str(orphan / "video.mp4.part"), str(orphan / "video.mp4"))
+    with j._lock:
+        j._db.execute("UPDATE downloads SET updated=? WHERE item_id=7777", (time.time() - 3600,))
+        j._db.commit()
+    j.close()
+    a = await f.spawn("w1", reconcile_delay_s=0.3, reconcile_interval_s=1.0, stale_part_s=60.0)
+    await wait_for(lambda: not orphan.exists(), timeout=60, what="агент удалил осиротевший .part")
+    assert a.journal.get(7777) is None

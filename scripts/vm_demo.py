@@ -221,8 +221,12 @@ def fail_demo(c: httpx.Client, job: int, servers: list[Srv], victim: Srv, a, liv
               f"добавленный на лету {live.name} выполнил блоки")
     check(total.split("|")[0] == total.split("|")[1] == str(a.ids + 1), f"каждый из {a.ids + 1} ID записан ровно один раз")
     check(done == files and dup == "0", "файлов столько же, сколько завершённых материалов; дублей нет")
-    check(sum(int(v[0]) for v in disk.values()) >= int(files) - (0 if not a.with_containers else int(files)) and all(v[1] == "0" for v in disk.values()),
-          "файлы лежат на дисках серверов, временных .part не осталось")
+    check(a.with_containers or sum(int(v[0]) for v in disk.values()) == int(files), "все файлы реестра лежат на дисках серверов, ни одного лишнего")
+    orphans = {k: int(v[1]) for k, v in disk.items() if int(v[1])}
+    # у убитого агента мог остаться недокачанный .part: блок ушёл другому серверу, агент удалит такой файл сам через 15 минут
+    # (stale_part_s); на остальных серверах временных файлов быть не должно
+    check(all(k == victim.name for k in orphans), "временных .part нет нигде, кроме убитого сервера"
+          + (f" ({victim.name}: {orphans[victim.name]} шт., будут удалены агентом)" if victim.name in orphans else ""))
     print("ИТОГ:", "все проверки пройдены" if ok else "ЕСТЬ ПРОВАЛЫ")
     return 0 if ok else 1
 

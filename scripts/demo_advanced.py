@@ -344,12 +344,16 @@ class Demo:
 
     def a14(self):
         def pick():
+            # нужен ЗАВЕРШЁННЫЙ трейс блока: итоговый спан agent.chunk агент отправляет по завершении блока
             lst = self.c.get("/api/traces", params={"job_id": self.job, "limit": 300}).json()
-            return next((t for t in lst if len(t["services"]) >= 2 and t["spans"] >= 5), None)
-        tr = wait(pick, 120, 5)
-        full = self.c.get(f"/api/traces/{tr['trace_id']}").json()
-        names = {s["name"] for s in full["spans"]}
-        assert any("lease" in n for n in names) and "agent.chunk" in names
+            for t in lst:
+                if len(t["services"]) >= 2 and t["spans"] >= 5:
+                    full = self.c.get(f"/api/traces/{t['trace_id']}").json()
+                    names = {s["name"] for s in full["spans"]}
+                    if any("lease" in n for n in names) and "agent.chunk" in names:
+                        return t, full
+            return None
+        tr, full = wait(pick, 180, 5)
         return (f"трейс {tr['trace_id'][:12]}…: {len(full['spans'])} спанов, участники {', '.join(full['services'])}, "
                 f"длительность {full['duration_ms'] / 1000:.1f} с; страница https://localhost:8443/traces/{tr['trace_id']}")
 

@@ -19,11 +19,28 @@ def pg_url() -> str:
 
 
 def reset_schema(url: str) -> None:
+    """Пересоздать схему. Перед этим закрываются чужие соединения с БД (остатки предыдущих тестов: фоновые циклы, потоки), иначе
+    DROP SCHEMA ждёт их блокировок и даёт взаимоблокировку; при взаимоблокировке операция повторяется."""
+    import time
+
+    from sqlalchemy.exc import OperationalError
+
     eng = create_engine(url, isolation_level="AUTOCOMMIT")
-    with eng.connect() as c:
-        c.execute(text("DROP SCHEMA public CASCADE"))
-        c.execute(text("CREATE SCHEMA public"))
-    eng.dispose()
+    try:
+        for attempt in range(6):
+            try:
+                with eng.connect() as c:
+                    c.execute(text("select pg_terminate_backend(pid) from pg_stat_activity "
+                                   "where datname = current_database() and pid <> pg_backend_pid()"))
+                    c.execute(text("DROP SCHEMA public CASCADE"))
+                    c.execute(text("CREATE SCHEMA public"))
+                return
+            except OperationalError as e:
+                if attempt == 5 or "deadlock" not in str(e).lower():
+                    raise
+                time.sleep(0.5)
+    finally:
+        eng.dispose()
 
 
 @pytest.fixture()
