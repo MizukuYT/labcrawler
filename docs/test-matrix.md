@@ -137,6 +137,7 @@
 | Установка агента: при выдаче токена регистрации сбрасывается старая регистрация; обновление без токена её сохраняет | `tests/integration/test_ssh_gateway.py::test_deploy_never_puts_token_into_commands_and_quotes_input`, `::test_update_without_enrollment_token_keeps_agent_registration` |
 | Балансировка (раздел 6.3): пороги скорости диска и сети | `tests/integration/test_workers_api.py::test_disk_io_and_network_load_pause_leasing` |
 | Интерфейс: настоящее имя хоста и IP сервера | `tests/unit/test_sysmetrics.py::test_sample_reports_real_hostname_and_own_address`, `tests/integration/test_web.py::test_servers_show_real_hostname_and_address` |
+| 402 Payment Required — доступ ограничен, без повторов и обхода | `tests/unit/test_retry.py::test_classify` (параметр 402) |
 | Стенд только с настоящими серверами (`--agents 0`) | `tests/integration/test_cli_demo.py::test_zero_agents_profile_creates_only_users_for_real_servers` |
 
 ## 4. Раздел 22: состав сдаваемых материалов
