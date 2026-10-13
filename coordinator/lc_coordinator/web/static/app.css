@@ -76,3 +76,17 @@ pre.term { background: #0b0f14; color: #d6e2ee; padding: 10px; border-radius: 8p
 .alert-info { padding: 8px 12px; border-radius: 8px; background: var(--info-bg); color: var(--info); margin: 4px 0; }
 details.card { margin: 8px 0; } details.card > summary { cursor: pointer; font-weight: 600; }
 td form.inline { align-items: center; } td form.inline input { width: 110px; }
+
+/* упрощённый интерфейс: «Ещё», сворачиваемые блоки, короткие поля */
+.nav details.more { position: relative; }
+.nav details.more > summary { list-style: none; cursor: pointer; padding: 6px 10px; border-radius: 8px; color: var(--text); }
+.nav details.more > summary::-webkit-details-marker { display: none; }
+.nav details.more > summary:hover, .nav details.more[open] > summary { background: var(--line); }
+.more-in { position: absolute; top: 100%; left: 0; z-index: 10; display: flex; flex-direction: column; min-width: 160px; padding: 4px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.15); }
+details.sub { margin: 6px 0; } details.sub > summary { cursor: pointer; color: var(--accent); font-size: .9rem; }
+details.card.sub > summary { color: var(--text); font-size: 1rem; }
+details.add > summary { font-size: 1.05rem; color: var(--accent); }
+input.narrow { width: 90px; }
+label.inl { display: inline; margin: 0; color: var(--text); font-size: .95rem; }
+input.wide-in { width: 100%; }

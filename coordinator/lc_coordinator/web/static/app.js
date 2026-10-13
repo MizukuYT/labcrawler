@@ -61,7 +61,14 @@
         if (html === null) return;
         // DOMParser не исполняет скрипты; разметка уже экранирована на сервере (Jinja autoescape)
         var doc = new DOMParser().parseFromString(html, "text/html");
+        // раскрытые блоки «Все показатели» не должны схлопываться при каждом обновлении
+        var open = {};
+        el.querySelectorAll("details[data-k]").forEach(function (d) { open[d.getAttribute("data-k")] = d.open; });
         el.replaceChildren.apply(el, Array.prototype.slice.call(doc.body.childNodes));
+        el.querySelectorAll("details[data-k]").forEach(function (d) {
+          var k = d.getAttribute("data-k");
+          if (k in open) d.open = open[k];
+        });
       })
         .catch(function () {}).then(function () { busy = false; });
     }
@@ -77,8 +84,10 @@
     if (b.dataset.confirm && !window.confirm(b.dataset.confirm)) return;
     var body = {};
     if (b.dataset.body) { try { body = JSON.parse(b.dataset.body); } catch (err) { body = {}; } }
+    var label = b.textContent;
     b.disabled = true;
-    post(b.dataset.post, body).then(handle).then(function () { b.disabled = false; });
+    if (b.dataset.busy) b.textContent = b.dataset.busy;
+    post(b.dataset.post, body).then(handle).then(function () { b.disabled = false; b.textContent = label; });
   });
 
   function setPath(obj, path, value) {
@@ -100,8 +109,9 @@
       setPath(body, k, isNum ? Number(v) : v);
     });
     var btn = f.querySelector("button[type=submit]");
-    if (btn) btn.disabled = true;
-    post(f.getAttribute("data-post"), body).then(handle).then(function () { if (btn) btn.disabled = false; });
+    var label = btn ? btn.textContent : "";
+    if (btn) { btn.disabled = true; if (f.dataset.busy) btn.textContent = f.dataset.busy; }
+    post(f.getAttribute("data-post"), body).then(handle).then(function () { if (btn) { btn.disabled = false; btn.textContent = label; } });
   });
 
   document.querySelectorAll("select[data-nav]").forEach(function (s) {

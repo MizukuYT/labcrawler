@@ -1,4 +1,4 @@
-{% set w = v %}{% include "f_workers_one.html" %}
+{% set w = v %}{% set expand = true %}{% include "f_workers_one.html" %}
 <h2>Динамика за 15 минут <span class="muted">({{ hist.samples }} замеров)</span></h2>
 <div class="grid">
   <div class="card"><div class="k">CPU, %</div><svg class="spark" viewBox="0 0 220 36" preserveAspectRatio="none"><polyline points="{{ hist.cpu.points }}"/></svg><div class="s">макс {{ hist.cpu.max | num_h(1) }}</div></div>

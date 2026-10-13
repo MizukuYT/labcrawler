@@ -259,7 +259,8 @@ def ssh_page(request: Request, worker_id: uuid.UUID, user: CurrentUser = Depends
 @router.get("/jobs", response_class=HTMLResponse)
 def jobs_page(request: Request, user: CurrentUser = Depends(web_user), s: Session = Depends(get_session)):
     rows = [svc.job_out(s, j, with_stats=False) for j in jobs_list(s)]
-    return render(request, "jobs.html", user, jobs=rows, page="jobs", example=EXAMPLE_YAML)
+    return render(request, "jobs.html", user, jobs=rows, page="jobs", example=EXAMPLE_YAML,
+                  registry=vm.workers_vm(s, None))
 
 
 @router.get("/jobs/{job_id}", response_class=HTMLResponse)
@@ -272,8 +273,10 @@ def job_page(request: Request, job_id: int, user: CurrentUser = Depends(web_user
     history = svc.list_events(s, job_id, limit=40)
     history = [e for e in history if (e.op or "").startswith(("job.", "server.", "coordinator", "alert."))][:25]
     jc = j.config.get("job", {})
+    in_job = {w.name for _, w in links}
+    spare = [w for w in vm.workers_vm(s, None) if w["name"] not in in_job]
     return render(request, "job.html", user, j=j, links=links, history=history, jc=jc, page="jobs",
-                  out=svc.job_out(s, j), states=JobState)
+                  out=svc.job_out(s, j), states=JobState, spare=spare)
 
 
 EXAMPLE_YAML = """job:
@@ -332,6 +335,44 @@ def ui_create(req: CreateReq, request: Request, user: CurrentUser = Depends(need
     return _ok("Задание создано", redirect=f"/jobs/{job.id}", enrollment_tokens=tokens)
 
 
+class SimpleJobReq(BaseModel):
+    """Простая форма создания задания (без YAML): диапазон, серверы из реестра, скорость; остальное — разумные значения."""
+    name: str = ""
+    range_from: int | None = None
+    range_to: int | None = None
+    srv: dict[str, str] = {}         # отмеченные серверы: имя -> "on"
+    thr: dict[str, int] = {}         # потоки по серверам (необязательно)
+    rate: float = 5.0
+    chunk: int = 1000
+    retries: int = 4
+    timeout: float = 20.0
+    url: str | None = None
+    stop_missing: int | None = None
+
+
+def _validation_text(e: ValidationError) -> str:
+    return "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())
+
+
+@router.post("/ui/jobs/create-simple")
+def ui_create_simple(req: SimpleJobReq, request: Request, user: CurrentUser = Depends(need(Role.operator)),
+                     s: Session = Depends(get_session)):
+    try:
+        cfg = svc.build_simple_config(
+            s, range_from=req.range_from, range_to=req.range_to, servers=list(req.srv), threads=req.thr,
+            rate_limit_rps=req.rate, chunk_size=req.chunk, max_retries=req.retries, request_timeout_s=req.timeout,
+            url_template=req.url, stop_on_consecutive_missing=req.stop_missing)
+        job, _ = svc.create_job(s, cfg, user, req.name, _ip(request))
+    except ValidationError as e:
+        s.rollback()
+        return _err(_validation_text(e), 422)
+    except svc.JobError as e:
+        s.rollback()
+        return _err(str(e), e.status)
+    s.commit()
+    return _ok("Задание создано. Нажмите «Запустить».", redirect=f"/jobs/{job.id}")
+
+
 class LiveReq(BaseModel):
     threads: dict[str, int] | None = None
     threads_global: int | None = None
@@ -381,6 +422,72 @@ def ui_server_enabled(job_id: int, name: str, req: EnabledReq, request: Request,
     except svc.JobError as e:
         s.rollback()
         return _err(str(e), e.status)
+
+
+class AttachReq(BaseModel):
+    name: str
+    threads: int | None = None
+
+
+@router.post("/ui/jobs/{job_id}/attach")
+def ui_attach_server(job_id: int, req: AttachReq, request: Request, user: CurrentUser = Depends(need(Role.operator)),
+                     s: Session = Depends(get_session)):
+    """Добавить в работающее задание сервер из реестра (без остановки задания)."""
+    w = s.scalars(select(m.Worker).where(m.Worker.name == req.name)).first()
+    if w is None:
+        return _err("сервер не найден", 404)
+    try:
+        svc.add_server(s, job_id, svc.server_cfg_of(w, req.threads), user, _ip(request))
+        s.commit()
+        return _ok(f"Сервер {req.name} добавлен в задание", reload=True)
+    except ValidationError as e:
+        s.rollback()
+        return _err(_validation_text(e), 422)
+    except svc.JobError as e:
+        s.rollback()
+        return _err(str(e), e.status)
+
+
+class AddServerReq(BaseModel):
+    """Минимум для добавления сервера: имя, адрес, потоки. Остальное — разумные значения (меняются в «Дополнительно»)."""
+    name: str
+    host: str
+    threads: int = 8
+    ssh_port: int = 22
+    ssh_user: str = "downloader"
+    ssh_key: str = "/run/secrets/worker-key"
+    storage_path: str = "/data/videos"
+    min_free_space_gb: float = 5.0
+    install: bool = True
+
+
+@router.post("/ui/servers/add")
+async def ui_add_server_simple(req: AddServerReq, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
+                               s: Session = Depends(get_session)):
+    """Добавить сервер одним действием: запись в реестр, проверка SSH, установка и запуск агента."""
+    from lc_coordinator.api import workers as wapi
+
+    try:
+        sc = ServerCfg.model_validate(req.model_dump(exclude={"install"}))
+        w, tok = svc.register_server(s, sc, user, _ip(request))
+        s.commit()
+    except ValidationError as e:
+        s.rollback()
+        return _err(_validation_text(e), 422)
+    if not req.install:
+        return _ok("Сервер добавлен в список", enrollment_token=tok, reload=True)
+    chk = await wapi.check_worker(w.id, request, user, s)
+    if not chk["ok"]:
+        return _err(f"Сервер добавлен в список, но по SSH подключиться не удалось ({chk['error']}). Проверьте адрес, пользователя "
+                    "и ключ и нажмите «Подключить» у этого сервера.", 502)
+    try:
+        r = await wapi.deploy_agent(w.id, request, 60.0, user, s)
+    except HTTPException as e:
+        return _err(f"Сервер добавлен, установка агента не удалась: {e.detail}", e.status_code)
+    if not r["ok"]:
+        return _err(f"Сервер добавлен, но установить агента не удалось: {r['error']}", 502)
+    note = "агент работает и готов брать задания" if r["registered"] else "агент запущен, подключение ещё подтверждается (подождите минуту)"
+    return _ok(f"Сервер {req.name} добавлен: {note}", reload=True)
 
 
 # универсальный маршрут — строго после специфичных (live, servers), иначе перехватит их

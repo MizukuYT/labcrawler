@@ -26,8 +26,8 @@
   <button data-post="/ui/jobs/{{ j.id }}/restart" data-confirm="Новая попытка: диапазон будет пройден заново (завершённые загрузки не дублируются). Продолжить?" {% if s not in ('completed', 'failed', 'stopped') %}disabled{% endif %}>Перезапуск (новая попытка)</button>
 </div>
 
-<h2>Потоки и ограничения скорости (без остановки задания)</h2>
-<form data-post="/ui/jobs/{{ j.id }}/live" class="card">
+<details class="card sub"><summary>Потоки и ограничения скорости (меняются без остановки задания)</summary>
+<form data-post="/ui/jobs/{{ j.id }}/live">
   <div class="inline-fields row">
     <div><label for="tg">Потоки по умолчанию</label><input id="tg" name="threads_global" type="number" min="1" max="4096" value="{{ jc.get('threads') or '' }}"></div>
     <div><label for="gr">Глобальный лимит, запросов/с</label><input id="gr" name="global_rate_limit_rps" type="number" step="0.1" min="0.1" value="{{ jc.get('global_rate_limit_rps') }}"></div>
@@ -47,10 +47,12 @@
   </table></div>
   <div class="row"><button class="primary" type="submit">Применить</button></div>
 </form>
+</details>
 {% endif %}
 
-<h2>Возможности повышенной сложности</h2>
+<details class="card sub" data-k="insights"><summary>Дополнительные показатели (повторы, дубли, пики, прогноз)</summary>
 <div data-refresh="/ui/f/insights/{{ j.id }}" data-interval="3000"><p class="muted">Загрузка…</p></div>
+</details>
 
 <h2>Серверы задания</h2>
 <div class="scroll"><table>
@@ -65,9 +67,22 @@
   </tbody>
 </table></div>
 
+{% if can %}
+<h3>Добавить сервер в задание</h3>
+{% if spare %}
+<form data-post="/ui/jobs/{{ j.id }}/attach" class="row">
+  <select name="name" aria-label="сервер">{% for w in spare %}<option value="{{ w.name }}">{{ w.name }} — {{ w.addr or w.host }} ({{ w.status }})</option>{% endfor %}</select>
+  <input class="narrow" name="threads" type="number" min="1" max="4096" placeholder="потоки" aria-label="потоки">
+  <button class="primary" type="submit">Добавить в задание</button>
+</form>
+{% else %}
+<p class="muted">Все известные серверы уже в задании.</p>
+{% endif %}
+<p class="muted">Нового сервера нет в списке? {% if user.role >= Role.administrator %}<a href="/workers">Добавьте его на странице «Серверы»</a>{% else %}Попросите администратора добавить его на странице «Серверы»{% endif %}.</p>
+{% endif %}
 {% if user.role >= Role.administrator %}
-<h3>Добавить сервер (не останавливая задание)</h3>
-<form data-post="/ui/jobs/{{ j.id }}/servers" class="card">
+<details class="card sub"><summary>Добавить сервер вручную (все параметры SSH)</summary>
+<form data-post="/ui/jobs/{{ j.id }}/servers">
   <div class="row">
     <div><label for="sn">Имя</label><input id="sn" name="name" required maxlength="64"></div>
     <div><label for="sh">Хост (SSH)</label><input id="sh" name="host" required></div>
@@ -82,10 +97,11 @@
   </div>
   <div class="row"><button class="primary" type="submit">Добавить</button></div>
 </form>
+</details>
 <pre id="tokens" class="mono card" hidden></pre>
 {% endif %}
 
-<h2>История</h2>
+<details class="card sub"><summary>История задания</summary>
 <div class="scroll"><table>
   <thead><tr><th>Время</th><th>Операция</th><th>Сообщение</th></tr></thead>
   <tbody>
@@ -93,4 +109,5 @@
   {% else %}<tr><td colspan="3" class="muted">событий нет</td></tr>{% endfor %}
   </tbody>
 </table></div>
+</details>
 {% endblock %}

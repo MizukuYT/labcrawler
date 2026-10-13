@@ -68,6 +68,51 @@ def _upsert_worker(s: Session, sc: ServerCfg) -> tuple[m.Worker, str | None]:
     return w, token
 
 
+def register_server(s: Session, sc: ServerCfg, user=None, ip: str | None = None) -> tuple[m.Worker, str | None]:
+    """Добавить сервер в реестр (без привязки к заданию): его потом можно выбрать при создании любого задания."""
+    w, tok = _upsert_worker(s, sc)
+    audit(s, user=user, action="server.register", target_type="worker", target_id=w.id, ip=ip,
+          details={"name": sc.name, "host": sc.host})
+    emit_event(s, op="server.register", worker_id=w.id, message=f"сервер {sc.name} ({sc.host}) добавлен в реестр")
+    return w, tok
+
+
+def server_cfg_of(w: m.Worker, threads: int | None = None) -> ServerCfg:
+    """Настройки сервера из реестра (то, что ввели при добавлении) — для включения в задание."""
+    data: dict = {"name": w.name, "host": w.host, "ssh_port": w.ssh_port or 22, "ssh_user": w.ssh_user,
+                  "auth_method": w.auth_method or "key", "storage_path": w.storage_path,
+                  "min_free_space_gb": w.min_free_space_gb or 0, "threads": threads or w.threads or 8,
+                  "rate_limit_rps": w.rate_limit_rps}
+    if (w.auth_method or "key") == "password_ref":
+        data["ssh_password_ref"] = w.ssh_key_ref
+    else:
+        data["ssh_key"] = w.ssh_key_ref
+    return ServerCfg.model_validate({k: v for k, v in data.items() if v is not None})
+
+
+def build_simple_config(s: Session, *, range_from: int | None, range_to: int | None, servers: list[str],
+                        threads: dict[str, int] | None = None, rate_limit_rps: float = 5.0, chunk_size: int = 1000,
+                        max_retries: int = 4, request_timeout_s: float = 20.0, url_template: str | None = None,
+                        stop_on_consecutive_missing: int | None = None) -> JobConfig:
+    """Конфигурация задания из простой формы: диапазон, выбранные серверы из реестра, скорость; остальное — разумные значения."""
+    if not servers:
+        raise JobError("Выберите хотя бы один сервер (добавить новый можно на странице «Серверы»).")
+    rng: dict = {"from": range_from or 0}
+    if range_to is not None:
+        rng["to"] = range_to
+    job: dict = {"range": rng, "global_rate_limit_rps": rate_limit_rps, "chunk_size": chunk_size, "max_retries": max_retries,
+                 "request_timeout_seconds": request_timeout_s, "stop_on_consecutive_missing": stop_on_consecutive_missing}
+    if url_template:
+        job["url_template"] = url_template
+    cfgs = []
+    for name in servers:
+        w = s.scalars(select(m.Worker).where(m.Worker.name == name)).first()
+        if w is None:
+            raise NotFound(f"сервер {name!r} не найден")
+        cfgs.append(server_cfg_of(w, (threads or {}).get(name)).model_dump(exclude_none=True))
+    return JobConfig.model_validate({"job": job, "servers": cfgs})
+
+
 def create_job(s: Session, cfg: JobConfig, user, name: str = "", ip: str | None = None) -> tuple[m.Job, dict[str, str]]:
     from lc_coordinator.services import quotas
 

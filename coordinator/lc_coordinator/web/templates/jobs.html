@@ -18,14 +18,52 @@
 
 {% if user.role >= Role.operator %}
 <h2>Создать задание</h2>
+<form data-post="/ui/jobs/create-simple" class="card" data-busy="Создаю…">
+  <div class="row">
+    <div><label for="jn">Название</label><input id="jn" name="name" maxlength="128" placeholder="например: перебор 0–500000"></div>
+    <div><label for="rf">ID от</label><input id="rf" name="range_from" type="number" min="0" required value="0"></div>
+    <div><label for="rt">ID до <span class="muted">(пусто — без конца)</span></label><input id="rt" name="range_to" type="number" min="0"></div>
+    <div><label for="rr">Запросов в секунду (всего)</label><input id="rr" name="rate" type="number" step="0.1" min="0.1" value="5"></div>
+  </div>
+  <h3>На каких серверах</h3>
+  {% if registry %}
+  <div class="scroll"><table>
+    <thead><tr><th></th><th>Сервер</th><th>Состояние</th><th>Адрес</th><th>Потоки</th></tr></thead>
+    <tbody>
+    {% for w in registry %}
+      <tr><td><input type="checkbox" name="srv::{{ w.name }}" id="sv{{ loop.index }}"{% if w.status == 'online' %} checked{% endif %} aria-label="использовать {{ w.name }}"></td>
+        <td><label class="inl" for="sv{{ loop.index }}">{{ w.name }}</label></td>
+        <td><span class="badge {{ w.status }}">{{ w.status }}</span></td>
+        <td>{{ w.addr or w.host }}</td>
+        <td><input class="narrow" name="thr::{{ w.name }}" type="number" min="1" max="4096" placeholder="{{ w.threads or 8 }}" aria-label="потоки {{ w.name }}"></td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="alert-info">Серверов ещё нет. {% if user.role >= Role.administrator %}Сначала <a href="/workers">добавьте сервер</a> — это одна форма.{% else %}Попросите администратора добавить сервер на странице «Серверы».{% endif %}</p>
+  {% endif %}
+  <details class="sub"><summary>Дополнительно</summary>
+    <div class="row">
+      <div><label for="rc">Размер блока, ID</label><input id="rc" name="chunk" type="number" min="1" placeholder="1000"></div>
+      <div><label for="rm">Повторов при ошибке</label><input id="rm" name="retries" type="number" min="0" max="20" placeholder="4"></div>
+      <div><label for="ro">Тайм-аут запроса, с</label><input id="ro" name="timeout" type="number" min="1" step="0.5" placeholder="20"></div>
+      <div><label for="rs">Остановить после N пропусков подряд</label><input id="rs" name="stop_missing" type="number" min="1" placeholder="выключено"></div>
+    </div>
+    <label for="ru">Шаблон адреса (пусто — стандартный)</label><input id="ru" name="url" placeholder="https://kinescope.io/{id}" class="wide-in">
+  </details>
+  <div class="row"><button class="primary" type="submit"{% if not registry %} disabled{% endif %}>Создать задание</button></div>
+</form>
+
+<details class="card sub"><summary>Расширенный режим: настройки текстом (YAML)</summary>
 <form data-post="/ui/jobs/create">
-  <label for="jn">Название</label>
-  <input id="jn" name="name" maxlength="128" placeholder="например: перебор 0–500000">
+  <label for="jy">Название</label>
+  <input id="jy" name="name" maxlength="128">
   <label for="jc">Конфигурация (YAML): диапазон, серверы, потоки, лимиты, повторы, тайм-аут, условия остановки</label>
   <textarea id="jc" name="config_yaml" spellcheck="false" required>{{ example }}</textarea>
   <p class="muted">Секреты (SSH-ключи) указываются только ссылкой на файл/менеджер секретов, не значением.</p>
-  <div class="row"><button class="primary" type="submit">Создать</button></div>
+  <div class="row"><button class="primary" type="submit">Создать из YAML</button></div>
 </form>
+</details>
 <pre id="tokens" class="mono card" hidden></pre>
 {% endif %}
 {% endblock %}

@@ -14,6 +14,7 @@ from lc_common.schemas import (
     ReplicasReq,
 )
 from lc_coordinator import models as m
+from lc_coordinator.config import ServerCfg
 from lc_coordinator.db import get_session
 from lc_coordinator.security import (
     CurrentUser, Role, check_agent_api, issue_enrollment_token, require_role, require_worker,
@@ -174,6 +175,18 @@ def _out(s: Session, w: m.Worker, now: datetime) -> dict:
 def list_workers(user: CurrentUser = Depends(viewer), s: Session = Depends(get_session)):
     now = wsvc.db_now(s)
     return [_out(s, w, now) for w in s.scalars(select(m.Worker).order_by(m.Worker.name))]
+
+
+@router.post("", status_code=201)
+def add_server(sc: ServerCfg, request: Request, user: CurrentUser = Depends(require_role(Role.administrator)),
+               s: Session = Depends(get_session)):
+    """Добавить сервер в реестр (без задания): адрес, SSH, каталог хранения, потоки. Токен регистрации выдаётся один раз
+    (если сервер уже зарегистрирован — настройки обновляются, токен не выдаётся)."""
+    from lc_coordinator.services import jobs as jobsvc
+
+    w, tok = jobsvc.register_server(s, sc, user, ip_of(request))
+    s.commit()
+    return {"worker_id": str(w.id), "name": w.name, "enrollment_token": tok}
 
 
 @router.get("/{worker_id}")

@@ -2,5 +2,29 @@
 {% block title %}Серверы · LabCrawler{% endblock %}
 {% block content %}
 <h1>Серверы</h1>
+{% if user.role >= Role.administrator %}
+<details class="card add" id="addsrv">
+  <summary>＋ Добавить сервер</summary>
+  <p class="muted">Укажите имя и адрес Linux-сервера. Система подключится по SSH, установит агента и запустит его — больше ничего делать не нужно.</p>
+  <form data-post="/ui/servers/add" data-busy="Подключаю и устанавливаю агента…">
+    <div class="row">
+      <div><label for="an">Имя</label><input id="an" name="name" required maxlength="64" placeholder="worker-5"></div>
+      <div><label for="ah">Адрес (IP или имя)</label><input id="ah" name="host" required placeholder="192.168.0.91"></div>
+      <div><label for="at">Потоки</label><input id="at" name="threads" type="number" min="1" max="4096" placeholder="8"></div>
+    </div>
+    <details class="sub"><summary>Дополнительно</summary>
+      <div class="row">
+        <div><label for="au">SSH-пользователь</label><input id="au" name="ssh_user" placeholder="downloader"></div>
+        <div><label for="ap">SSH-порт</label><input id="ap" name="ssh_port" type="number" min="1" max="65535" placeholder="22"></div>
+        <div><label for="ak">Ключ (путь к файлу)</label><input id="ak" name="ssh_key" placeholder="/run/secrets/worker-key"></div>
+        <div><label for="as">Каталог для видео</label><input id="as" name="storage_path" placeholder="/data/videos"></div>
+        <div><label for="am">Резерв места, ГБ</label><input id="am" name="min_free_space_gb" type="number" min="0" step="0.5" placeholder="5"></div>
+      </div>
+    </details>
+    <div class="row"><button class="primary" type="submit">Добавить и подключить</button></div>
+  </form>
+  <pre id="tokens" class="mono card" hidden></pre>
+</details>
+{% endif %}
 <div data-refresh="/ui/f/workers" data-interval="3000"><p class="muted">Загрузка…</p></div>
 {% endblock %}

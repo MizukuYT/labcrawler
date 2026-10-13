@@ -3,12 +3,26 @@
     <strong><a href="/workers/{{ w.id }}">{{ w.name }}</a></strong>
     <span class="badge {{ w.status }}">{{ w.status }}</span>
     {% if w.lease_denied %}<span class="badge retry_wait" title="выдача блоков приостановлена">{{ w.lease_denied }}</span>{% endif %}
+    {% if user.role >= Role.administrator and w.status != 'online' %}<button class="primary" data-post="/ui/workers/{{ w.id }}/deploy" data-busy="Устанавливаю…" title="Подключиться по SSH, установить и запустить агента">Подключить агента</button>{% endif %}
   </div>
   <dl class="kv">
     <dt>Адрес</dt><dd>{{ w.addr or w.host }}{% if w.hostname %} <span class="muted">({{ w.hostname }})</span>{% endif %}</dd>
+    <dt>Связь</dt><dd>{{ w.heartbeat_age | ago_h }}</dd>
+    <dt>Текущий блок</dt><dd class="mono">{% for c in w.chunks %}{{ c.start }}–{{ c.end }} (след. {{ c.next_id }}){% if not loop.last %}<br>{% endif %}{% else %}—{% endfor %}</dd>
+    <dt>Загрузки</dt><dd>{{ w.active_downloads }} · {{ w.download_bps | rate_h }}</dd>
+    <dt>Нагрузка</dt><dd>CPU {{ w.cpu | num_h(1) }}{% if w.cpu is not none %} %{% endif %} · диск свободно {{ w.disk_free | bytes_h }}</dd>
+  </dl>
+  {% for d in w.downloads %}
+  <div class="dl">
+    <div class="mono">#{{ d.item_id }} · {{ d.title or '—' }}</div>
+    {% if d.ratio is not none %}<progress max="100" value="{{ (d.ratio * 100) | round(1) }}"></progress>{% else %}<progress max="100"></progress>{% endif %}
+    <div class="muted">{{ d.done | bytes_h }} / {{ d.total | bytes_h }} · {{ d.speed | rate_h }}</div>
+  </div>
+  {% endfor %}
+  <details class="sub" data-k="w:{{ w.name }}"{% if expand %} open{% endif %}><summary>Все показатели</summary>
+  <dl class="kv">
     <dt>Агент</dt><dd>{{ w.agent_version or '—' }}{% if w.build_id %} <span class="muted mono">сборка {{ w.build_id }}</span>{% endif %}</dd>
     <dt>Heartbeat</dt><dd>{{ w.heartbeat_age | ago_h }}</dd>
-    <dt>Текущий блок</dt><dd class="mono">{% for c in w.chunks %}{{ c.start }}–{{ c.end }} (след. {{ c.next_id }}){% if not loop.last %}<br>{% endif %}{% else %}—{% endfor %}</dd>
     <dt>Потоки</dt><dd>{{ w.threads or '—' }}</dd>
     <dt>Активные проверки</dt><dd>{{ w.active_checks }}</dd>
     <dt>Активные загрузки</dt><dd>{{ w.active_downloads }}{% if w.download_queue is not none %} <span class="muted">(очередь: {{ w.download_queue }}, потоков: {{ w.download_threads or '—' }})</span>{% endif %}</dd>
@@ -23,11 +37,5 @@
     <dt>Ошибки</dt><dd>{{ w.errors }} <span class="muted">(повторов: {{ w.retries }})</span></dd>
     <dt>Время работы</dt><dd>{{ w.uptime | dur_h }}</dd>
   </dl>
-  {% for d in w.downloads %}
-  <div class="dl">
-    <div class="mono">#{{ d.item_id }} · {{ d.title or '—' }}</div>
-    {% if d.ratio is not none %}<progress max="100" value="{{ (d.ratio * 100) | round(1) }}"></progress>{% else %}<progress max="100"></progress>{% endif %}
-    <div class="muted">{{ d.done | bytes_h }} / {{ d.total | bytes_h }} · {{ d.speed | rate_h }}</div>
-  </div>
-  {% endfor %}
+  </details>
 </article>

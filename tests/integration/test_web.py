@@ -251,3 +251,61 @@ def test_servers_show_real_hostname_and_address(lc_app, engine):
     c, _ = login_form(lc_app, "viewer")
     for html in (c.get("/ui/f/workers").text, c.get(f"/ui/f/dashboard?job={jid}").text):
         assert "192.168.0.77" in html and "worker-7" in html
+
+
+# ------------------------------------------------------------ упрощённый интерфейс: серверы и задания «в один клик»
+
+def _add_srv(client, name="s1", host="10.0.0.1", **kw):
+    return client.post("/ui/servers/add", json={"name": name, "host": host, "install": False, **kw},
+                       headers={"X-CSRF-Token": csrf_of(client)})
+
+
+def test_simple_add_server_and_job_without_yaml(lc_app, engine):
+    ca, _ = login_form(lc_app, "administrator")
+    co, _ = login_form(lc_app, "operator")
+    assert _add_srv(co).status_code == 403                                       # только администратор
+    r = _add_srv(ca, "s1", "10.0.0.1", threads=4)
+    assert r.status_code == 200 and r.json()["ok"] and r.json()["enrollment_token"]
+    assert _add_srv(ca, "s2", "10.0.0.2").status_code == 200
+    assert _add_srv(ca, "s3", "").status_code == 422                             # пустой адрес — понятная ошибка
+    page = ca.get("/workers").text
+    assert "Добавить сервер" in page and 'data-post="/ui/servers/add"' in page
+    assert "Добавить сервер" not in co.get("/workers").text                      # оператору форма не нужна
+    jobs = co.get("/jobs").text
+    assert 'name="srv::s1"' in jobs and 'name="srv::s2"' in jobs and 'data-post="/ui/jobs/create-simple"' in jobs
+
+    h = {"X-CSRF-Token": csrf_of(co)}
+    assert co.post("/ui/jobs/create-simple", json={"range_from": 0, "range_to": 99}, headers=h).status_code == 400  # без серверов
+    r = co.post("/ui/jobs/create-simple", headers=h, json={
+        "name": "простое", "range_from": 5, "range_to": 99, "srv": {"s1": "on"}, "thr": {"s1": 3}, "rate": 2.5})
+    assert r.status_code == 200 and r.json()["redirect"].startswith("/jobs/"), r.text
+    jid = int(r.json()["redirect"].split("/")[-1])
+    bad = co.post("/ui/jobs/create-simple", headers=h, json={"range_from": 9, "range_to": 3, "srv": {"s1": "on"}})
+    assert bad.status_code == 422 and "A <= B" in bad.json()["message"]
+    assert co.post("/ui/jobs/create-simple", headers=h, json={"range_from": 0, "srv": {"нет": "on"}}).status_code == 404
+
+    with Session(engine) as s:
+        job = s.get(m.Job, jid)
+        assert (job.range_start, job.range_end) == (5, 99) and job.config["job"]["global_rate_limit_rps"] == 2.5
+        assert sorted(w.name for w in s.query(m.Worker).all()) == ["s1", "s2"]         # s2 в задание не вошёл
+        assert s.query(m.JobWorker).filter_by(job_id=jid).one().threads == 3
+
+    # второй сервер из реестра подключается к уже созданному заданию одним действием
+    page = co.get(f"/jobs/{jid}").text
+    assert 'value="s2"' in page and 'data-post="/ui/jobs/%d/attach"' % jid in page
+    assert co.post(f"/ui/jobs/{jid}/attach", headers=h, json={"name": "s2", "threads": 2}).status_code == 200
+    assert 'value="s2"' not in co.get(f"/jobs/{jid}").text                       # уже в задании
+    assert co.post(f"/ui/jobs/{jid}/attach", headers=h, json={"name": "нет"}).status_code == 404
+    with Session(engine) as s:
+        assert s.query(m.JobWorker).filter_by(job_id=jid).count() == 2
+
+
+def test_api_post_workers_registers_server(lc_app):
+    ca, _ = login_form(lc_app, "administrator")
+    co, _ = login_form(lc_app, "operator")
+    body = {"name": "api1", "host": "10.1.1.1", "ssh_key": "/k", "storage_path": "/d", "threads": 2}
+    assert co.post("/api/workers", json=body, headers={"X-CSRF-Token": csrf_of(co)}).status_code == 403
+    r = ca.post("/api/workers", json=body, headers={"X-CSRF-Token": csrf_of(ca)})
+    assert r.status_code == 201 and r.json()["name"] == "api1" and r.json()["enrollment_token"]
+    again = ca.post("/api/workers", json=body, headers={"X-CSRF-Token": csrf_of(ca)})
+    assert again.status_code == 201 and again.json()["name"] == "api1"            # повторное добавление не создаёт дубль
