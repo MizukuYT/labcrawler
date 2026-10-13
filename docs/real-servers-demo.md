@@ -39,10 +39,14 @@
 3. **Проверка:** откройте `https://localhost:8443` (предупреждение о сертификате внутреннего УЦ принять), войдите как `administrator`,
    раздел «Серверы»: `worker-1…worker-4` должны стать **online** в течение минуты.
 
-Пароль пользователей стенда:
+**Пароль пользователей** (`viewer`, `operator`, `administrator`) — один для всех, он записан в файле `secrets\demo-users.txt`
+(этот файл в git не попадает; скрипты `vm_demo.py` и `vm_bigfile.py` берут пароль оттуда). Если стенд пересоздаётся с нуля,
+задайте тот же пароль переменной окружения, иначе будут сгенерированы случайные (они лежат в томе стенда):
 ```powershell
-docker compose -f deploy/compose.demo.yml -f deploy/compose.vm.yml run --rm --no-deps --entrypoint cat bootstrap /demo/demo-users.txt
+$env:LC_DEMO_PASSWORD = (Select-String -Path secrets\demo-users.txt -Pattern '^administrator: (.+)$').Matches[0].Groups[1].Value
+docker compose -f deploy/compose.demo.yml -f deploy/compose.vm.yml up -d --build
 ```
+Сменить пароль на работающем стенде: `docker compose … exec -T -e LC_NEW_PASSWORD=<пароль> coordinator-1 python -m lc_coordinator.cli reset-password administrator`.
 
 ## 3. Запуск показа
 ```powershell
@@ -71,7 +75,12 @@ cd "$HOME\Documents\project python"
   `ssh-keyscan -t ed25519 <новый IP> >> secrets\known_hosts` (сверьте отпечаток командой `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`
   на самой ВМ), затем `docker compose … restart coordinator-1 coordinator-2`.
 
-## 5. Частые проблемы
+## 5. Требования к второму компьютеру (важно)
+Четыре ВМ по 4 ГБ заняли всю оперативную память компьютера с 16 ГБ: при нагрузке машины «замерзали» (одна ВМ дважды). **Каждой ВМ поставлено
+2048 МБ** (агенту нужно ≈ 0,5 ГБ), это 8 ГБ на четыре ВМ; при такой настройке все проверки проходят стабильно. Если ВМ всё же зависла:
+*Выключить питание* и запустить заново.
+
+## 6. Частые проблемы
 | Симптом | Что сделать |
 |---|---|
 | Сервер в интерфейсе offline | Подождите минуту после загрузки ВМ; на ВМ: `systemctl --user status lc-agent`; убедитесь, что `curl -k https://coordinator-tls:8443/api/health` отвечает |

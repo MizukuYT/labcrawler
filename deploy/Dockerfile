@@ -5,6 +5,9 @@ FROM python:3.12-slim AS app
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /app
 COPY pyproject.toml alembic.ini ./
+# Зависимости ставятся отдельным слоем и кэшируются: правка кода не заставляет заново скачивать их с PyPI
+# (сборка быстрее и не зависит от сети при каждой правке)
+RUN python -c "import tomllib, subprocess, sys; deps = tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']; subprocess.check_call([sys.executable, '-m', 'pip', 'install', *deps])"
 COPY common ./common
 COPY coordinator ./coordinator
 COPY agent ./agent
@@ -12,7 +15,7 @@ COPY mock ./mock
 # AGENT_REV нужен только для демонстрации автообновления агентов: даёт «новую сборку» кода агента без изменения исходников
 ARG AGENT_REV=
 RUN if [ -n "$AGENT_REV" ]; then echo "# build revision $AGENT_REV" >> agent/lc_agent/__init__.py; fi
-RUN pip install . && useradd --system --uid 10001 --create-home lc
+RUN pip install --no-deps . && useradd --system --uid 10001 --create-home lc
 USER 10001
 CMD ["python", "-m", "lc_coordinator.serve"]
 

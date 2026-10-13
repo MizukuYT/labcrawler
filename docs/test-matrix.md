@@ -128,6 +128,17 @@
 
 Демонстрация всех 13 пунктов на стенде Docker: `python scripts/demo_advanced.py` (шаги A01–A15).
 
+## 3б. Исправления финальной проверки → тесты
+
+| Что исправлено | Тест |
+|---|---|
+| Повторы предварительной проверки файла (HEAD): сетевая ошибка, 503, 429 с `Retry-After`; 403 без повторов | `tests/unit/test_checker.py::test_head_network_error_is_retried_then_queued`, `::test_head_503_is_retried_then_queued`, `::test_head_429_waits_for_retry_after_then_queued`, `::test_head_persistent_network_error_ends_failed_after_the_retry_limit`, `::test_head_403_is_not_retried` |
+| Очистка осиротевших недокачанных файлов после гибели агента | `tests/unit/test_stale_parts.py::test_orphaned_part_is_removed_but_busy_fresh_and_completed_items_are_kept`, `tests/integration/test_reconcile.py::test_orphaned_part_file_is_removed_by_the_agent_itself` |
+| Установка агента: при выдаче токена регистрации сбрасывается старая регистрация; обновление без токена её сохраняет | `tests/integration/test_ssh_gateway.py::test_deploy_never_puts_token_into_commands_and_quotes_input`, `::test_update_without_enrollment_token_keeps_agent_registration` |
+| Балансировка (раздел 6.3): пороги скорости диска и сети | `tests/integration/test_workers_api.py::test_disk_io_and_network_load_pause_leasing` |
+| Интерфейс: настоящее имя хоста и IP сервера | `tests/unit/test_sysmetrics.py::test_sample_reports_real_hostname_and_own_address`, `tests/integration/test_web.py::test_servers_show_real_hostname_and_address` |
+| Стенд только с настоящими серверами (`--agents 0`) | `tests/integration/test_cli_demo.py::test_zero_agents_profile_creates_only_users_for_real_servers` |
+
 ## 4. Раздел 22: состав сдаваемых материалов
 
 | Материал | Где |
@@ -136,7 +147,7 @@
 | Дополнительные задания (раздел 24) | [advanced-features.md](advanced-features.md), `scripts/demo_advanced.py` |
 | Схема БД и миграции | [db-schema.md](db-schema.md) (ER-диаграмма, генерируется из моделей), `coordinator/lc_coordinator/models.py`, `coordinator/lc_coordinator/migrations/versions/` |
 | Описание API | [api.md](api.md), [api-reference.md](api-reference.md), [openapi.json](openapi.json) |
-| Конфигурация развёртывания | `deploy/compose.demo.yml`, `deploy/Dockerfile`, `deploy/caddy/Caddyfile`, `docker-compose.yml` (БД для тестов) |
+| Конфигурация развёртывания | `deploy/compose.demo.yml`, `deploy/compose.vm.yml` (стенд с настоящими серверами), `deploy/Dockerfile`, `deploy/caddy/Caddyfile`, `docker-compose.yml` (БД для тестов) |
 | Инструкции по установке | [install.md](install.md) |
 | Руководство оператора | [operator-guide.md](operator-guide.md) |
 | Описание архитектуры | [architecture.md](architecture.md) |
@@ -146,4 +157,4 @@
 | Тесты | `tests/` |
 | Отчёт о нагрузочном тестировании | [load-report.md](load-report.md) |
 | Ограничения и известные проблемы | [limitations.md](limitations.md) |
-| Демонстрационный сценарий отказа сервера | [demo-failover.md](demo-failover.md), `scripts/demo.py` |
+| Демонстрационный сценарий отказа сервера | [demo-failover.md](demo-failover.md), `scripts/demo.py`; на настоящих серверах — [real-servers-demo.md](real-servers-demo.md), `scripts/vm_demo.py` |
