@@ -1,15 +1,13 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru"{% if theme %} data-theme="{{ theme }}"{% endif %}>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  <meta name="csrf-token" content="{{ csrf }}">
+  <meta name="color-scheme" content="{{ 'dark' if theme == 'dark' else ('light' if theme else 'light dark') }}">
   <title>{% block title %}LabCrawler{% endblock %}</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/app.css">
-  <script src="/static/theme.js"></script>
-  <script src="/static/app.js" defer></script>
+  {% if refresh %}<meta http-equiv="refresh" content="{{ refresh }};url={{ refresh_url }}">{% endif %}
 </head>
 <body>
 {% if user %}
@@ -30,14 +28,14 @@
   </nav>
   {% include "_themes.html" %}
   <span class="who" title="роль: {{ user.role.name }}">{{ user.username }}</span>
-  <button id="logout" type="button">Выйти</button>
+  <form method="post" action="/logout" class="act"><input type="hidden" name="_csrf" value="{{ csrf }}"><button type="submit">Выйти</button></form>
 </div></header>
 {% else %}
 <div class="themes-float">{% include "_themes.html" %}</div>
 {% endif %}
 <main>
+{% if flash %}<div class="flash {{ 'ok' if flash_ok else 'err' }}" role="status">{{ flash }}</div>{% endif %}
 {% block content %}{% endblock %}
 </main>
-<div id="flash" class="flash" role="status" hidden></div>
 </body>
 </html>

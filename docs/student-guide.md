@@ -81,7 +81,7 @@ pytest -m docker                          # S3-репликация (насто�
 6. **429**: `curl -X POST localhost:9000/_admin/rate_limit -H "content-type: application/json" -d "{\"rps\": 20, \"retry_after\": 1}"`
    — частота запросов падает (`curl localhost:9000/_admin/stats`). Выключить: `{"rps": null}`.
 7. **Перезапуск координатора**: `docker compose -f deploy/compose.demo.yml restart coordinator-1 coordinator-2` — панель продолжает работать.
-8. **Результаты**: фильтры, экспорт CSV/JSON. **Журнал**, **Аудит**. **SSH-терминал** (страница сервера, администратор):
+8. **Результаты**: фильтры, экспорт CSV/JSON. **Журнал**, **Аудит**. **Команда по SSH** (страница сервера, администратор):
    `df -h` работает, `rm -rf /` или `sudo ls` блокируются.
 9. На телефоне/узком окне интерфейс не ломается.
 

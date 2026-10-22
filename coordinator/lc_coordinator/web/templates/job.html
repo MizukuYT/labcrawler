@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import act with context %}
 {% block title %}Задание #{{ j.id }} · LabCrawler{% endblock %}
 {% block content %}
 {% set can = user.role >= Role.operator %}
@@ -19,16 +20,16 @@
 <p class="lead">Мягкая пауза — новые блоки не выдаются, начатое дорабатывается. Остановить — сразу, место в диапазоне сохраняется. Возобновить — продолжить с того же места.</p>
 <div class="row" data-controls>
   {% set s = j.state %}
-  <button class="primary" data-post="/ui/jobs/{{ j.id }}/start" {% if s != 'created' %}disabled{% endif %}>Запустить</button>
-  <button data-post="/ui/jobs/{{ j.id }}/pause" {% if s != 'running' %}disabled{% endif %} title="Новые блоки не выдаются, текущие дорабатываются">Мягкая пауза</button>
-  <button data-post="/ui/jobs/{{ j.id }}/resume" {% if s not in ('paused', 'stopped') %}disabled{% endif %}>Возобновить</button>
-  <button class="danger" data-post="/ui/jobs/{{ j.id }}/stop" data-confirm="Остановить немедленно? Активные операции будут отменены с сохранением контрольных точек." {% if s not in ('running', 'pausing', 'paused') %}disabled{% endif %}>Остановить</button>
-  <button data-post="/ui/jobs/{{ j.id }}/retry-failed" {% if s in ('created', 'validating') %}disabled{% endif %}>Повторить ошибочные</button>
-  <button data-post="/ui/jobs/{{ j.id }}/restart" data-confirm="Новая попытка: диапазон будет пройден заново (завершённые загрузки не дублируются). Продолжить?" {% if s not in ('completed', 'failed', 'stopped') %}disabled{% endif %}>Перезапуск (новая попытка)</button>
+  {{ act('/ui/jobs/' ~ (j.id) ~ '/start', 'Запустить', cls='primary', disabled=(s != 'created')) }}
+  {{ act('/ui/jobs/' ~ (j.id) ~ '/pause', 'Мягкая пауза', title='Новые блоки не выдаются, текущие дорабатываются', disabled=(s != 'running')) }}
+  {{ act('/ui/jobs/' ~ (j.id) ~ '/resume', 'Возобновить', disabled=(s not in ('paused', 'stopped'))) }}
+  {{ act('/ui/jobs/' ~ (j.id) ~ '/stop', 'Остановить', cls='danger', confirm='Остановить немедленно? Активные операции будут отменены с сохранением контрольных точек.', disabled=(s not in ('running', 'pausing', 'paused'))) }}
+  {{ act('/ui/jobs/' ~ (j.id) ~ '/retry-failed', 'Повторить ошибочные', disabled=(s in ('created', 'validating'))) }}
+  {{ act('/ui/jobs/' ~ (j.id) ~ '/restart', 'Перезапуск (новая попытка)', confirm='Новая попытка: диапазон будет пройден заново (завершённые загрузки не дублируются). Продолжить?', disabled=(s not in ('completed', 'failed', 'stopped'))) }}
 </div>
 
 <details class="card sub"><summary>Потоки и ограничения скорости (меняются без остановки задания)</summary>
-<form data-post="/ui/jobs/{{ j.id }}/live">
+<form method="post" action="/ui/jobs/{{ j.id }}/live"><input type="hidden" name="_csrf" value="{{ csrf }}">
   <div class="inline-fields row">
     <div><label for="tg">Потоки по умолчанию</label><input id="tg" name="threads_global" type="number" min="1" max="4096" value="{{ jc.get('threads') or '' }}"></div>
     <div><label for="gr">Глобальный лимит, запросов/с</label><input id="gr" name="global_rate_limit_rps" type="number" step="0.1" min="0.1" value="{{ jc.get('global_rate_limit_rps') }}"></div>
@@ -52,7 +53,7 @@
 {% endif %}
 
 <details class="card sub" data-k="insights"><summary>Дополнительные показатели (повторы, дубли, пики, прогноз)</summary>
-<div data-refresh="/ui/f/insights/{{ j.id }}" data-interval="3000"><p class="muted">Загрузка…</p></div>
+{{ insights }}
 </details>
 
 <h2>Серверы задания</h2>
@@ -63,7 +64,7 @@
     <tr><td><a href="/workers/{{ w.id }}">{{ w.name }}</a> <span class="muted">{{ w.host }}</span></td>
       <td><span class="badge {{ w.status }}" title="код: {{ w.status }}">{{ w.status | ru }}</span></td>
       <td>{{ 'включён' if l.enabled else 'отключён' }}{% if l.standby %} <span class="badge">резерв</span>{% endif %}</td><td class="num">{{ l.threads or '—' }}</td>
-      <td>{% if can %}<button data-post="/ui/jobs/{{ j.id }}/servers/{{ w.name }}/enabled" data-body='{"enabled": {{ 'false' if l.enabled else 'true' }}}'>{{ 'Отключить' if l.enabled else 'Включить' }}</button>{% endif %}</td></tr>
+      <td>{% if can %}{{ act('/ui/jobs/' ~ (j.id) ~ '/servers/' ~ (w.name) ~ '/enabled', ('Отключить' if l.enabled else 'Включить'), fields={'enabled': ('false' if l.enabled else 'true')}) }}{% endif %}</td></tr>
   {% else %}<tr><td colspan="5" class="muted">серверы не добавлены</td></tr>{% endfor %}
   </tbody>
 </table></div>
@@ -71,7 +72,7 @@
 {% if can %}
 <h3>Добавить сервер в задание</h3>
 {% if spare %}
-<form data-post="/ui/jobs/{{ j.id }}/attach" class="row">
+<form method="post" action="/ui/jobs/{{ j.id }}/attach" class="row"><input type="hidden" name="_csrf" value="{{ csrf }}">
   <select name="name" aria-label="сервер">{% for w in spare %}<option value="{{ w.name }}">{{ w.name }} — {{ w.addr or w.host }} ({{ w.status }})</option>{% endfor %}</select>
   <input class="narrow" name="threads" type="number" min="1" max="4096" placeholder="потоки" aria-label="потоки">
   <button class="primary" type="submit">Добавить в задание</button>
@@ -83,7 +84,7 @@
 {% endif %}
 {% if user.role >= Role.administrator %}
 <details class="card sub"><summary>Добавить сервер вручную (все параметры SSH)</summary>
-<form data-post="/ui/jobs/{{ j.id }}/servers">
+<form method="post" action="/ui/jobs/{{ j.id }}/servers"><input type="hidden" name="_csrf" value="{{ csrf }}">
   <div class="row">
     <div><label for="sn">Имя</label><input id="sn" name="name" required maxlength="64"></div>
     <div><label for="sh">Хост (SSH)</label><input id="sh" name="host" required></div>
@@ -99,7 +100,6 @@
   <div class="row"><button class="primary" type="submit">Добавить</button></div>
 </form>
 </details>
-<pre id="tokens" class="mono card" hidden></pre>
 {% endif %}
 
 <details class="card sub"><summary>История задания</summary>

@@ -19,7 +19,7 @@
 
 {% if user.role >= Role.operator %}
 <h2>Создать задание</h2>
-<form data-post="/ui/jobs/create-simple" class="card" data-busy="Создаю…">
+<form method="post" action="/ui/jobs/create-simple" class="card"><input type="hidden" name="_csrf" value="{{ csrf }}">
   <div class="row">
     <div><label for="jn">Название</label><input id="jn" name="name" maxlength="128" placeholder="например: перебор 0–500000"></div>
     <div><label for="rf">ID от</label><input id="rf" name="range_from" type="number" min="0" required value="0"></div>
@@ -59,7 +59,7 @@
 </form>
 
 <details class="card sub"><summary>Расширенный режим: настройки текстом (YAML)</summary>
-<form data-post="/ui/jobs/create">
+<form method="post" action="/ui/jobs/create"><input type="hidden" name="_csrf" value="{{ csrf }}">
   <label for="jy">Название</label>
   <input id="jy" name="name" maxlength="128">
   <label for="jc">Конфигурация (YAML): диапазон, серверы, потоки, лимиты, повторы, тайм-аут, условия остановки</label>
@@ -68,6 +68,5 @@
   <div class="row"><button class="primary" type="submit">Создать из YAML</button></div>
 </form>
 </details>
-<pre id="tokens" class="mono card" hidden></pre>
 {% endif %}
 {% endblock %}

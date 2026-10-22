@@ -120,13 +120,13 @@ def test_library_lists_downloaded_files_with_role_based_actions(lc_app, engine, 
     ca, _ = login_form(lc_app, "administrator")
     page = cv.get("/library").text
     assert "Лекция 1 &lt;b&gt;" in page and "<b>" not in page.split("Лекция 1")[1][:20]        # название экранировано
-    assert "200673499" in page and f'data-play="{fid}"' in page and "Скачать" in page and "w1" in page
+    assert "200673499" in page and f'/library/watch/{fid}"' in page and "Скачать" in page and "w1" in page
     assert "/ui/library/" not in page and "Удалить" not in page                                  # наблюдатель удалять не может
-    assert f'data-post="/ui/library/{fid}/delete"' in ca.get("/library").text
+    assert f'action="/ui/library/{fid}/delete"' in ca.get("/library").text
     assert "Файлов: <strong>1</strong>" in page
     for q, found in (("200673499", True), ("лекция", True), ("Лекция", True), ("999", False), ("w9", False)):
-        assert (f'data-play="{fid}"' in cv.get("/library", params={"q": q}).text) is found, q
-    assert f'data-play="{fid}"' not in cv.get("/library", params={"worker": "w2"}).text
+        assert (f'/library/watch/{fid}"' in cv.get("/library", params={"q": q}).text) is found, q
+    assert f'/library/watch/{fid}"' not in cv.get("/library", params={"worker": "w2"}).text
 
 
 def test_info_reports_size_and_separate_audio(lc_app, engine, conn_app):
@@ -215,7 +215,7 @@ def test_delete_removes_files_hides_entry_and_is_audited(lc_app, engine, conn_ap
     assert r.status_code == 200 and r.json()["ok"], r.text
     assert cn.conn.cmds == [f"rm -rf -- {DIR}"] or cn.conn.cmds == [f"rm -rf -- '{DIR}'"]
     assert files == {}                                                                            # видео, звук и metadata.json стёрты
-    assert f'data-play="{fid}"' not in ca.get("/library").text and "Файлов: <strong>0</strong>" in ca.get("/library").text
+    assert f'/library/watch/{fid}"' not in ca.get("/library").text and "Файлов: <strong>0</strong>" in ca.get("/library").text
     assert ca.post(f"/ui/library/{fid}/delete", headers={"X-CSRF-Token": csrf_of(ca)}).status_code == 404   # повторно — понятная ошибка
     assert cv.get(f"/library/file/{fid}/media").status_code == 404
     with Session(engine) as s:
@@ -232,7 +232,7 @@ def test_delete_keeps_entry_when_server_is_unreachable(lc_app, engine, conn_app)
     ca, _ = login_form(lc_app, "administrator")
     r = ca.post(f"/ui/library/{fid}/delete", headers={"X-CSRF-Token": csrf_of(ca)})
     assert r.status_code == 502 and "недоступен" in r.json()["message"]
-    assert f'data-play="{fid}"' in ca.get("/library").text and len(files) == 3                  # ничего не потеряно
+    assert f'/library/watch/{fid}"' in ca.get("/library").text and len(files) == 3                  # ничего не потеряно
 
 
 def test_non_browser_format_is_offered_for_download_only(lc_app, engine, conn_app):
@@ -240,7 +240,7 @@ def test_non_browser_format_is_offered_for_download_only(lc_app, engine, conn_ap
     conn_app(files)
     cv, _ = login_form(lc_app, "viewer")
     page = cv.get("/library").text
-    assert f'data-play="{fid}"' not in page and ".ts" in page and "Скачать" in page
+    assert f'/library/watch/{fid}"' not in page and ".ts" in page and "Скачать" in page
     assert cv.get(f"/library/file/{fid}/info").json()["playable"] is False
 
 
@@ -259,20 +259,45 @@ def test_parse_range_invalid(header):
 
 # ------------------------------------------------------------------ темы оформления
 
-def test_theme_switcher_and_three_themes_are_served(lc_app):
+def test_theme_is_chosen_on_the_server_and_remembered_in_a_cookie(lc_app):
+    """Три темы без JavaScript: кнопки — формы, выбор хранит cookie, тема подставляется в <html> на сервере."""
+    from fastapi.testclient import TestClient
+
     cv, _ = login_form(lc_app, "viewer")
     for path in ("/", "/library", "/workers"):
         html = cv.get(path).text
-        assert 'src="/static/theme.js"' in html and 'id="themes"' in html, path
         for t in ("light", "dark", "sakura"):
-            assert f'data-theme-set="{t}"' in html, (path, t)
-    assert '<a href="/library"' in cv.get("/").text                                               # вкладка в меню
+            assert f'name="theme" value="{t}"' in html, (path, t)
+        assert "<script" not in html and 'data-theme="' not in html.split("<body")[0]                # тема ещё не выбрана
+    assert '<a href="/library"' in cv.get("/").text                                                # вкладка в меню
     css = cv.get("/static/app.css").text
     for sel in (':root[data-theme="dark"]', ':root[data-theme="sakura"]', "prefers-color-scheme: dark", "prefers-reduced-motion"):
         assert sel in css, sel
-    js = cv.get("/static/theme.js").text
-    assert "localStorage" in js and "sakura" in js and "try" in js                                # хранилище может быть недоступно
-    from fastapi.testclient import TestClient
+    r = cv.post("/theme", data={"theme": "sakura"}, headers={"Referer": "https://testserver/library?q=1&flash=x"})
+    assert r.status_code == 303 and r.headers["location"] == "/library?q=1" and "lc-theme=sakura" in r.headers["set-cookie"]
+    page = cv.get("/library").text
+    assert '<html lang="ru" data-theme="sakura">' in page and 'aria-pressed="true" title="Тема «Сакура»"' in page.replace("\n", " ")
+    cv.post("/theme", data={"theme": "dark"})
+    assert 'data-theme="dark"' in cv.get("/").text
+    cv.post("/theme", data={"theme": "evil\"><script>"})                                           # неизвестное значение не принимается
+    assert 'data-theme="dark"' in cv.get("/").text and "evil" not in cv.get("/").text
+    cv.post("/theme", data={"theme": "auto"})
+    assert 'data-theme="' not in cv.get("/").text.split("<body")[0]
+    anon = TestClient(lc_app, base_url="https://testserver", follow_redirects=False)
+    assert 'name="theme" value="sakura"' in anon.get("/login").text                                 # переключатель есть и на странице входа
+    assert anon.post("/theme", data={"theme": "sakura"}).status_code == 303                         # и работает до входа
 
-    anon = TestClient(lc_app, base_url="https://testserver", follow_redirects=False).get("/login").text
-    assert 'data-theme-set="sakura"' in anon                                                       # переключатель есть и на странице входа
+
+def test_watch_page_plays_with_plain_video_tag_and_separate_audio(lc_app, engine, conn_app):
+    fid, files = seed(engine)
+    conn_app(files)
+    cv, _ = login_form(lc_app, "viewer")
+    r = cv.get(f"/library/watch/{fid}")
+    assert r.status_code == 200 and f'<video class="player-video" controls' in r.text and f"/library/file/{fid}/media" in r.text
+    assert f"/library/file/{fid}/media?track=audio" in r.text and "<script" not in r.text            # звук отдельным файлом — рядом <audio>
+    files.pop(f"{DIR}/audio.mp4")
+    assert "track=audio" not in cv.get(f"/library/watch/{fid}").text
+    conn_app({})
+    r = cv.get(f"/library/watch/{fid}")
+    assert r.status_code == 502 and "файла нет" in r.text and "<video" not in r.text
+    assert cv.get("/library/watch/999999").status_code == 404

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import act with context %}
 {% block title %}Библиотека · LabCrawler{% endblock %}
 {% block content %}
 <h1>Библиотека</h1>
@@ -27,10 +28,10 @@
       <td>{{ r.server or '—' }}</td>
       <td>{{ r.downloaded_at | dt_h }}</td>
       <td class="acts">
-        {% if r.playable %}<button class="primary" data-play="{{ r.file_id }}" data-title="{{ r.title }}">▶ Смотреть</button>
+        {% if r.playable %}<a class="btn primary" href="/library/watch/{{ r.file_id }}">▶ Смотреть</a>
         {% else %}<span class="muted" title="формат .{{ r.ext }} браузер не воспроизводит — скачайте и откройте в плеере">.{{ r.ext }}</span>{% endif %}
         <a class="btn" href="/library/file/{{ r.file_id }}/media?dl=1" download>⬇ Скачать</a>
-        {% if user.role >= Role.administrator %}<button class="danger" data-post="/ui/library/{{ r.file_id }}/delete" data-busy="Удаляю…" data-confirm="Удалить «{{ r.title }}» (ID {{ r.id }}) с сервера {{ r.server }}? Файлы будут стёрты с диска сервера, вернуть их нельзя.">🗑 Удалить</button>{% endif %}
+        {% if user.role >= Role.administrator %}{{ act('/ui/library/' ~ (r.file_id) ~ '/delete', '🗑 Удалить', cls='danger', confirm='Удалить «' ~ r.title ~ '» (ID ' ~ r.id ~ ') с сервера ' ~ r.server ~ '? Файлы будут стёрты с диска сервера, вернуть их нельзя.', yes='Да, удалить') }}{% endif %}
       </td>
     </tr>
   {% else %}<tr><td colspan="6" class="muted">Пока ничего не скачано. Запустите задание на странице «Задания» — скачанные видео появятся здесь.</td></tr>{% endfor %}
@@ -42,11 +43,4 @@
   {% if total > page_no * per %}<a href="/library?page_no={{ page_no + 1 }}{% if qs %}&{{ qs }}{% endif %}">вперёд →</a>{% endif %}
 </div>
 
-<dialog id="player" class="player" aria-label="Плеер">
-  <div class="player-head"><strong id="player-title">Видео</strong><button id="player-close" type="button" aria-label="Закрыть">✕ Закрыть</button></div>
-  <p id="player-msg" class="muted">Загрузка…</p>
-  <video id="player-video" controls playsinline preload="metadata" hidden></video>
-  <audio id="player-audio" preload="auto" hidden></audio>
-  <p id="player-note" class="muted small" hidden>Звук хранится отдельным файлом (на сервере не было ffmpeg для склейки) — плеер воспроизводит его синхронно с видео.</p>
-</dialog>
 {% endblock %}

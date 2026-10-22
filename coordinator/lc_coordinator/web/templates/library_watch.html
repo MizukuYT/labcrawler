@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}{{ title or 'Просмотр' }} · LabCrawler{% endblock %}
+{% block content %}
+<h1>{{ title or 'Просмотр' }}</h1>
+<p><a href="/library">← библиотека</a>{% if file_id %} · <a href="/library/file/{{ file_id }}/media?dl=1" download>⬇ Скачать</a>{% endif %}</p>
+{% if error %}
+<p class="alert">{{ error }}</p>
+{% elif not playable %}
+<p class="alert-info">Этот формат браузер не воспроизводит — скачайте файл и откройте в плеере.</p>
+{% else %}
+<video class="player-video" controls autoplay preload="metadata" src="/library/file/{{ file_id }}/media"></video>
+{% if audio %}
+<div class="card">
+  <p class="muted">Звук сохранён отдельным файлом (на сервере не было средства склейки дорожек). Включите его кнопкой ниже вместе с видео.</p>
+  <audio controls preload="none" src="/library/file/{{ file_id }}/media?track=audio"></audio>
+</div>
+{% endif %}
+{% endif %}
+{% endblock %}

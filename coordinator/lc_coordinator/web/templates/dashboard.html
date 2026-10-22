@@ -4,15 +4,14 @@
 <h1>Панель</h1>
 <p class="lead">Ход выбранного задания в реальном времени: прогресс, скорость, ошибки и серверы. Обновляется каждые 3 секунды.</p>
 {% if jobs %}
-<div class="row">
+<form method="get" action="/" class="row">
   <label for="jobsel" class="muted">Задание</label>
-  <select id="jobsel" data-nav="/?job=">
+  <select id="jobsel" name="job">
     {% for j in jobs %}<option value="{{ j.id }}" {% if job and j.id == job.id %}selected{% endif %}>#{{ j.id }} · {{ j.name }} · {{ j.state | ru }}</option>{% endfor %}
   </select>
+  <button type="submit">Показать</button>
   {% if job %}<a href="/jobs/{{ job.id }}">Открыть задание →</a>{% endif %}
-</div>
+</form>
 {% endif %}
-<div data-refresh="/ui/f/dashboard{% if job %}?job={{ job.id }}{% endif %}" data-interval="3000">
-  <p class="muted">Загрузка…</p>
-</div>
+{{ frag }}
 {% endblock %}

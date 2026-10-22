@@ -56,6 +56,9 @@ def create_app(settings: Settings | None = None, background: bool = True, fast_s
     app.state.node_id = node_id
     app.state.secrets = secrets
     app.add_middleware(AgentProtocolMiddleware)
+    from lc_coordinator.web.formbridge import FormBridge
+
+    app.add_middleware(FormBridge)           # обычные HTML-формы -> обработчики /ui/* (сайт без JavaScript)
     from lc_coordinator.ssh.gateway import AsyncsshConnector
 
     app.state.ssh_connector = AsyncsshConnector(SecretProvider(), settings.ssh_known_hosts, settings.ssh_insecure_hostkeys)

@@ -1,3 +1,4 @@
+{% from "_macros.html" import act with context %}
 {% set j = d.job %}{% set st = d.stats %}{% set sp = d.speed %}
 <div class="row">
   <strong>#{{ j.id }} {{ j.name }}</strong>
@@ -9,10 +10,10 @@
 {% set s = j.state %}
 {% if user.role >= Role.operator %}
 <div class="row" data-controls>
-  {% if s == 'created' %}<button class="primary" data-post="/ui/jobs/{{ j.id }}/start">▶ Запустить</button>{% endif %}
-  {% if s == 'running' %}<button data-post="/ui/jobs/{{ j.id }}/pause" title="Новые блоки не выдаются, начатое дорабатывается">⏸ Пауза</button>{% endif %}
-  {% if s in ('paused', 'stopped') %}<button class="primary" data-post="/ui/jobs/{{ j.id }}/resume">▶ Продолжить</button>{% endif %}
-  {% if s in ('running', 'pausing', 'paused') %}<button class="danger" data-post="/ui/jobs/{{ j.id }}/stop" data-confirm="Остановить задание сразу? Текущие операции отменятся, место в диапазоне сохранится — потом можно продолжить.">■ Остановить</button>{% endif %}
+  {% if s == 'created' %}{{ act('/ui/jobs/' ~ (j.id) ~ '/start', '▶ Запустить', cls='primary') }}{% endif %}
+  {% if s == 'running' %}{{ act('/ui/jobs/' ~ (j.id) ~ '/pause', '⏸ Пауза', title='Новые блоки не выдаются, начатое дорабатывается') }}{% endif %}
+  {% if s in ('paused', 'stopped') %}{{ act('/ui/jobs/' ~ (j.id) ~ '/resume', '▶ Продолжить', cls='primary') }}{% endif %}
+  {% if s in ('running', 'pausing', 'paused') %}{{ act('/ui/jobs/' ~ (j.id) ~ '/stop', '■ Остановить', cls='danger', confirm='Остановить задание сразу? Текущие операции отменятся, место в диапазоне сохранится — потом можно продолжить.') }}{% endif %}
 </div>
 {% endif %}
 <p class="hint">

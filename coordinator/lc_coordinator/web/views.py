@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
+from markupsafe import Markup
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -29,7 +30,7 @@ BASE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(BASE / "templates"))
 router = APIRouter(include_in_schema=False)
 
-CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws: wss:; "
+CSP = ("default-src 'self'; script-src 'none'; style-src 'self'; img-src 'self' data:; connect-src 'self'; media-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
 
@@ -131,16 +132,29 @@ def need(min_role: Role):
     return dep
 
 
+THEMES = ("light", "dark", "sakura")
+
+
+def base_ctx(request: Request, user: CurrentUser | None) -> dict:
+    """Что нужно каждой странице: токен CSRF для форм, выбранная тема (cookie), сообщение после действия (?flash=)."""
+    data = request.app.state.sessions.read(request.cookies.get(SESSION_COOKIE)) or {}
+    theme = request.cookies.get("lc-theme")
+    q = request.query_params
+    return {"user": user, "csrf": data.get("csrf", ""), "Role": Role, "now": datetime.now(timezone.utc),
+            "theme": theme if theme in THEMES else None, "flash": (q.get("flash") or "").strip()[:400] or None,
+            "flash_ok": q.get("fok") != "0"}
+
+
+def frag(request: Request, name: str, user: CurrentUser | None, **ctx) -> Markup:
+    """Фрагмент страницы (панель, карточки серверов…), встроенный в саму страницу: обновляется перезагрузкой, без скриптов."""
+    return Markup(templates.get_template(name).render({"request": request, **base_ctx(request, user), **ctx}))
+
+
 def render(request: Request, name: str, user: CurrentUser | None, **ctx) -> HTMLResponse:
-    st = request.app.state
-    data = st.sessions.read(request.cookies.get(SESSION_COOKIE)) or {}
-    resp = templates.TemplateResponse(request, name, {"user": user, "csrf": data.get("csrf", ""), "Role": Role,
-                                                      "now": datetime.now(timezone.utc), **ctx})
+    resp = templates.TemplateResponse(request, name, {**base_ctx(request, user), **ctx})
     resp.headers["Content-Security-Policy"] = CSP
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["X-Frame-Options"] = "DENY"
-    resp.headers["Referrer-Policy"] = "same-origin"
-    resp.headers["Cache-Control"] = "no-store"
     return resp
 
 
@@ -190,6 +204,22 @@ def login_submit(request: Request, username: str = Form(...), password: str = Fo
     return resp
 
 
+@router.post("/theme")
+async def set_theme(request: Request):
+    """Выбор темы оформления: запоминается cookie, доступен и до входа (настройка внешнего вида, а не действие над данными)."""
+    from lc_coordinator.web.formbridge import safe_back
+
+    form = await request.form()
+    choice = str(form.get("theme", ""))
+    resp = RedirectResponse(safe_back(request.headers.get("referer"), request.headers.get("host")), status_code=303)
+    if choice in THEMES:
+        resp.set_cookie("lc-theme", choice, max_age=365 * 24 * 3600, path="/", samesite="lax",
+                        secure=request.url.scheme == "https")
+    elif choice == "auto":
+        resp.delete_cookie("lc-theme", path="/")
+    return resp
+
+
 @router.post("/logout")
 def logout(request: Request, user: CurrentUser = Depends(web_user), s: Session = Depends(get_session)):
     audit(s, user=user, action="logout", ip=request.client.host if request.client else None)
@@ -204,7 +234,10 @@ def logout(request: Request, user: CurrentUser = Depends(web_user), s: Session =
 def dashboard(request: Request, job: str | None = None, user: CurrentUser = Depends(web_user),
               s: Session = Depends(get_session)):
     j = pick_job(s, opt_int(job, "job"))
-    return render(request, "dashboard.html", user, job=j, jobs=jobs_list(s), page="dashboard")
+    body = (frag(request, "f_dashboard.html", user, d=vm.dashboard_vm(s, j)) if j is not None else
+            frag(request, "f_empty.html", user, text="Заданий пока нет. Создайте первое на странице «Задания»."))
+    return render(request, "dashboard.html", user, job=j, jobs=jobs_list(s), page="dashboard", frag=body,
+                  refresh=3, refresh_url="/" + (f"?job={j.id}" if j is not None else ""))
 
 
 @router.get("/ui/f/dashboard", response_class=HTMLResponse)
@@ -219,8 +252,14 @@ def f_dashboard(request: Request, job: str | None = None, user: CurrentUser = De
 # ----------------------------------------------------------------- серверы
 
 @router.get("/workers", response_class=HTMLResponse)
-def workers_page(request: Request, user: CurrentUser = Depends(web_user)):
-    return render(request, "workers.html", user, page="workers")
+def workers_page(request: Request, user: CurrentUser = Depends(web_user), s: Session = Depends(get_session)):
+    body = frag(request, "f_workers.html", user, workers=vm.workers_vm(s, None))
+    return render(request, "workers.html", user, page="workers", frag=body, refresh=3, refresh_url="/workers")
+
+
+@router.get("/workers/new", response_class=HTMLResponse)
+def worker_new_page(request: Request, user: CurrentUser = Depends(need(Role.administrator))):
+    return render(request, "worker_new.html", user, page="workers")
 
 
 @router.get("/ui/f/workers", response_class=HTMLResponse)
@@ -235,7 +274,8 @@ def worker_page(request: Request, worker_id: uuid.UUID, user: CurrentUser = Depe
     w = s.get(m.Worker, worker_id)
     if not w:
         raise HTTPException(404, "сервер не найден")
-    return render(request, "worker.html", user, w=w, page="workers")
+    body = frag(request, "f_worker.html", user, v=vm.worker_vm(s, w, vm.db_now(s)), hist=vm.worker_history(s, w.id))
+    return render(request, "worker.html", user, w=w, page="workers", frag=body, refresh=3, refresh_url=f"/workers/{w.id}")
 
 
 @router.get("/ui/f/worker/{worker_id}", response_class=HTMLResponse)
@@ -248,14 +288,69 @@ def f_worker(request: Request, worker_id: uuid.UUID, user: CurrentUser = Depends
     return render(request, "f_worker.html", user, v=vm.worker_vm(s, w, now), hist=vm.worker_history(s, w.id))
 
 
+SSH_RUN_TIMEOUT_S = 30
+SSH_OUTPUT_MAX = 20000
+
+
 @router.get("/ssh/{worker_id}", response_class=HTMLResponse)
 def ssh_page(request: Request, worker_id: uuid.UUID, user: CurrentUser = Depends(need(Role.administrator)),
              s: Session = Depends(get_session)):
     w = s.get(m.Worker, worker_id)
     if not w:
         raise HTTPException(404, "сервер не найден")
-    st = request.app.state.settings
-    return render(request, "ssh.html", user, w=w, page="workers", idle_s=int(st.ssh_idle_s), max_s=int(st.ssh_max_session_s))
+    return render(request, "ssh.html", user, w=w, page="workers", run_timeout=SSH_RUN_TIMEOUT_S, command="", output=None,
+                  exit_status=None, error=None)
+
+
+class SshRunReq(BaseModel):
+    command: str = ""
+
+
+@router.post("/ui/ssh/{worker_id}/run", response_class=HTMLResponse)
+async def ssh_run(worker_id: uuid.UUID, req: SshRunReq, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
+                  s: Session = Depends(get_session)):
+    """Выполнить одну команду на сервере через серверную часть координатора: политика, аудит, ограничение времени и объёма."""
+    import asyncio
+
+    from lc_common.logging import mask_secrets
+    from lc_coordinator.ssh.gateway import GatewayError, SshTarget
+    from lc_coordinator.ssh.policy import CommandPolicy
+
+    w = s.get(m.Worker, worker_id)
+    if not w:
+        raise HTTPException(404, "сервер не найден")
+    line, ip = req.command.strip(), _ip(request)
+    out, code, err = None, None, None
+    decision = CommandPolicy().check(line)
+    if not line:
+        err = "введите команду"
+    elif not decision.allowed:
+        audit(s, user=user, action="ssh.command_denied", target_type="worker", target_id=w.id, ip=ip,
+              details=mask_secrets({"command": line[:500], "rule": decision.rule}))
+        s.commit()
+        err = f"команда заблокирована политикой: {decision.message}"
+    else:
+        audit(s, user=user, action="ssh.command", target_type="worker", target_id=w.id, ip=ip,
+              details=mask_secrets({"command": line[:500], "rule": decision.rule}))
+        s.commit()
+        target = SshTarget(host=w.host, port=w.ssh_port, user=w.ssh_user or "", name=w.name,
+                           key_ref=w.ssh_key_ref if w.auth_method == "key" else None,
+                           password_ref=w.ssh_key_ref if w.auth_method == "password_ref" else None)
+        try:
+            conn = await request.app.state.ssh_connector.connect(target)
+            try:
+                r = await asyncio.wait_for(conn.run(line, check=False), timeout=SSH_RUN_TIMEOUT_S)
+                text = f"{r.stdout or ''}{r.stderr or ''}"
+                out = (text[:SSH_OUTPUT_MAX] + ("\n… вывод обрезан" if len(text) > SSH_OUTPUT_MAX else "")) or "(пустой вывод)"
+                code = r.exit_status
+            finally:
+                conn.close()
+        except GatewayError as e:
+            err = str(e)
+        except asyncio.TimeoutError:
+            err = f"команда не завершилась за {SSH_RUN_TIMEOUT_S} с и прервана"
+    return render(request, "ssh.html", user, w=w, page="workers", run_timeout=SSH_RUN_TIMEOUT_S, command=line, output=out,
+                  exit_status=code, error=err)
 
 
 # ----------------------------------------------------------------- задания
@@ -280,7 +375,8 @@ def job_page(request: Request, job_id: int, user: CurrentUser = Depends(web_user
     in_job = {w.name for _, w in links}
     spare = [w for w in vm.workers_vm(s, None) if w["name"] not in in_job]
     return render(request, "job.html", user, j=j, links=links, history=history, jc=jc, page="jobs",
-                  out=svc.job_out(s, j), states=JobState, spare=spare)
+                  out=svc.job_out(s, j), states=JobState, spare=spare,
+                  insights=frag(request, "f_insights.html", user, ins=insightsvc.job_insights(s, j), job=j))
 
 
 EXAMPLE_YAML = """job:
@@ -534,6 +630,26 @@ def _lib_error(e: svc.JobError) -> JSONResponse:
     return JSONResponse({"ok": False, "message": str(e)}, status_code=e.status)
 
 
+@router.get("/library/watch/{file_id}", response_class=HTMLResponse)
+async def library_watch(file_id: int, request: Request, user: CurrentUser = Depends(web_user), s: Session = Depends(get_session)):
+    """Страница просмотра: обычный <video> с перемоткой (без скриптов); звук отдельным файлом — рядом <audio>."""
+    try:
+        f, w, ext_id = libsvc.get_file(s, file_id)
+        _, path = libsvc.safe_paths(f, w, ext_id)
+        title = s.scalar(select(m.MediaMetadata.title).join(m.Item, m.Item.id == m.MediaMetadata.item_id)
+                         .where(m.Item.external_id == ext_id).limit(1)) or f"ID {ext_id}"
+        s.expunge_all()
+        s.rollback()
+        info = await libsvc.file_info(request.app.state.ssh_connector, w, path)
+    except svc.JobError as e:
+        resp = render(request, "library_watch.html", user, page="library", error=str(e), title="Просмотр", file_id=None)
+        resp.status_code = e.status
+        return resp
+    ext = path.suffix.lstrip(".").lower()
+    return render(request, "library_watch.html", user, page="library", error=None, title=title, file_id=file_id,
+                  playable=ext in libsvc.PLAYABLE, audio=info["audio"] is not None)
+
+
 @router.get("/library/file/{file_id}/info")
 async def library_info(file_id: int, request: Request, user: CurrentUser = Depends(web_user),
                        s: Session = Depends(get_session)):
@@ -715,8 +831,9 @@ def _system_ctx(s: Session) -> dict:
 
 
 @router.get("/system", response_class=HTMLResponse)
-def system_page(request: Request, user: CurrentUser = Depends(need(Role.administrator))):
-    return render(request, "system.html", user, page="system")
+def system_page(request: Request, user: CurrentUser = Depends(need(Role.administrator)), s: Session = Depends(get_session)):
+    body = frag(request, "f_system.html", user, **_system_ctx(s), self_node=getattr(request.app.state, "node_id", ""))
+    return render(request, "system.html", user, page="system", frag=body)
 
 
 @router.get("/ui/f/system", response_class=HTMLResponse)

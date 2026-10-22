@@ -124,8 +124,7 @@ dialog.player video { width: 100%; max-height: 72vh; background: #000; border-ra
 
 /* переключатель темы */
 .themes { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg); }
-.themes button { padding: 3px 10px; border: 0; border-radius: 999px; background: transparent; font-size: .85rem; }
-.themes button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); }
+.themes form.act button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); }
 
 /* тема «Сакура»: лепестки медленно падают на фоне (под карточками, не мешают чтению) */
 :root[data-theme="sakura"] body {
@@ -143,3 +142,21 @@ dialog.player video { width: 100%; max-height: 72vh; background: #000; border-ra
 @keyframes petals { from { background-position: 0 0; } to { background-position: -180px 360px; } }
 @media (prefers-reduced-motion: reduce) { :root[data-theme="sakura"] body::before { animation: none; } }
 .themes-float { position: fixed; top: 10px; right: 12px; z-index: 6; }
+
+/* без JavaScript: формы-кнопки, подтверждение раскрывающимся блоком, сообщение вверху страницы */
+form.act { display: inline; margin: 0; }
+details.confirm { display: inline-block; vertical-align: top; }
+details.confirm > summary { list-style: none; cursor: pointer; padding: 6px 14px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--text); font: inherit; display: inline-block; }
+details.confirm > summary.danger { color: var(--err); border-color: var(--err); }
+details.confirm > summary.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+details.confirm > summary::-webkit-details-marker { display: none; }
+details.confirm[open] > summary { filter: brightness(.95); }
+.confirm-box { margin-top: 6px; width: min(300px, 80vw); padding: 10px 12px; text-align: left;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.confirm-box p { margin: 0 0 8px; font-size: .9rem; }
+.flash { position: static; max-width: none; margin: 0 0 12px; box-shadow: none; border: 1px solid currentColor; }
+video.player-video { width: 100%; max-height: 74vh; background: #000; border-radius: 8px; }
+.themes form.act button { padding: 3px 10px; border: 0; border-radius: 999px; background: transparent; font-size: .85rem; }
+a.btn.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+a.btn.primary:hover { background: var(--accent); filter: brightness(1.08); }

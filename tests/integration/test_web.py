@@ -20,7 +20,7 @@ def login_form(app, role):
 
 def csrf_of(client):
     html = client.get("/").text
-    return re.search(r'name="csrf-token" content="([^"]+)"', html).group(1)
+    return re.search(r'name="_csrf" value="([^"]+)"', html).group(1)             # скрытое поле любой формы (сайт без JavaScript)
 
 
 def test_login_flow_and_redirects(lc_app):
@@ -50,19 +50,22 @@ def test_pages_security_headers_and_no_inline_scripts(lc_app):
         r = c.get(path)
         assert r.status_code == 200, path
         csp = r.headers["content-security-policy"]
-        assert "script-src 'self'" in csp and "unsafe-inline" not in csp and "unsafe-eval" not in csp
+        assert "script-src 'none'" in csp and "unsafe-inline" not in csp and "unsafe-eval" not in csp
         assert r.headers["x-frame-options"] == "DENY" and r.headers["x-content-type-options"] == "nosniff"
-        assert not re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", r.text), path           # нет inline-скриптов
+        assert "<script" not in r.text.lower() and "onclick=" not in r.text.lower(), path       # на сайте нет JavaScript вообще
         assert 'style="' not in r.text, path                                          # нет inline-стилей
         assert 'name="viewport"' in r.text                                            # адаптивная вёрстка
-    assert c.get("/static/app.js").status_code == 200 and c.get("/static/app.css").status_code == 200
+    assert c.get("/static/app.css").status_code == 200
+    for js in ("app.js", "terminal.js", "theme.js"):
+        assert c.get(f"/static/{js}").status_code == 404, js                          # JavaScript-файлов в проекте нет
 
 
 def test_refresh_interval_is_at_most_5_seconds(lc_app):
+    """Раздел 18: оперативные метрики обновляются не реже раза в 5 с — страница перезагружает себя (meta refresh), без скриптов."""
     c, _ = login_form(lc_app, "viewer")
     for path in ("/", "/workers"):
-        ivs = [int(x) for x in re.findall(r'data-interval="(\d+)"', c.get(path).text)]
-        assert ivs and all(i <= 5000 for i in ivs), path
+        ivs = [int(x) for x in re.findall(r'http-equiv="refresh" content="(\d+)', c.get(path).text)]
+        assert ivs and all(0 < i <= 5 for i in ivs), path
 
 
 def test_role_gating_of_pages_and_actions(lc_app, clients):
@@ -269,10 +272,11 @@ def test_simple_add_server_and_job_without_yaml(lc_app, engine):
     assert _add_srv(ca, "s2", "10.0.0.2").status_code == 200
     assert _add_srv(ca, "s3", "").status_code == 422                             # пустой адрес — понятная ошибка
     page = ca.get("/workers").text
-    assert "Добавить сервер" in page and 'data-post="/ui/servers/add"' in page
+    assert "Добавить сервер" in page and 'href="/workers/new"' in page
+    assert 'action="/ui/servers/add"' in ca.get("/workers/new").text and co.get("/workers/new").status_code == 403
     assert "Добавить сервер" not in co.get("/workers").text                      # оператору форма не нужна
     jobs = co.get("/jobs").text
-    assert 'name="srv::s1"' in jobs and 'name="srv::s2"' in jobs and 'data-post="/ui/jobs/create-simple"' in jobs
+    assert 'name="srv::s1"' in jobs and 'name="srv::s2"' in jobs and 'action="/ui/jobs/create-simple"' in jobs
 
     h = {"X-CSRF-Token": csrf_of(co)}
     assert co.post("/ui/jobs/create-simple", json={"range_from": 0, "range_to": 99}, headers=h).status_code == 400  # без серверов
@@ -292,7 +296,7 @@ def test_simple_add_server_and_job_without_yaml(lc_app, engine):
 
     # второй сервер из реестра подключается к уже созданному заданию одним действием
     page = co.get(f"/jobs/{jid}").text
-    assert 'value="s2"' in page and 'data-post="/ui/jobs/%d/attach"' % jid in page
+    assert 'value="s2"' in page and 'action="/ui/jobs/%d/attach"' % jid in page
     assert co.post(f"/ui/jobs/{jid}/attach", headers=h, json={"name": "s2", "threads": 2}).status_code == 200
     assert 'value="s2"' not in co.get(f"/jobs/{jid}").text                       # уже в задании
     assert co.post(f"/ui/jobs/{jid}/attach", headers=h, json={"name": "нет"}).status_code == 404
@@ -319,7 +323,7 @@ def test_statuses_are_shown_in_russian_with_spec_code_in_tooltip(lc_app, engine)
     html = c.get(f"/ui/f/dashboard?job={jid}").text
     assert ">работает<" in html and 'title="код: running"' in html                     # состояние задания
     assert ">на связи<" in html and 'title="код: online"' in html                      # состояние сервера
-    assert "data-controls" not in html                                                  # наблюдателю кнопки не показываются
+    assert 'method="post"' not in html and "/ui/jobs/" not in html                       # наблюдателю кнопки не показываются
     workers = c.get("/ui/f/workers").text
     assert ">на связи<" in workers
 
@@ -328,14 +332,14 @@ def test_dashboard_has_controls_and_next_step_hint_for_operator(lc_app, engine):
     jid, _ = seed_dashboard(engine)
     co, _ = login_form(lc_app, "operator")
     html = co.get(f"/ui/f/dashboard?job={jid}").text
-    assert f'data-post="/ui/jobs/{jid}/pause"' in html and f'data-post="/ui/jobs/{jid}/stop"' in html
-    assert f'data-post="/ui/jobs/{jid}/start"' not in html                             # уже запущено
+    assert f'action="/ui/jobs/{jid}/pause"' in html and f'action="/ui/jobs/{jid}/stop"' in html
+    assert f'action="/ui/jobs/{jid}/start"' not in html                             # уже запущено
     assert 'class="hint"' in html
     r = co.post(f"/ui/jobs/{jid}/pause", headers={"X-CSRF-Token": csrf_of(co)})
     assert r.status_code == 200 and "pausing" in r.json()["message"] and "ставится на паузу" in r.json()["message"]
     html = co.get(f"/ui/f/dashboard?job={jid}").text
-    assert "Серверы дорабатывают начатое" in html and f'data-post="/ui/jobs/{jid}/stop"' in html   # мягкая пауза: ждём агентов
-    assert f'data-post="/ui/jobs/{jid}/pause"' not in html
+    assert "Серверы дорабатывают начатое" in html and f'action="/ui/jobs/{jid}/stop"' in html   # мягкая пауза: ждём агентов
+    assert f'action="/ui/jobs/{jid}/pause"' not in html
 
 
 def test_menu_keeps_log_and_audit_visible_and_results_have_quick_filters(lc_app, engine):

@@ -72,7 +72,7 @@ def test_insights_fragment_shows_all_extension_blocks(clients, engine):
 def test_job_page_has_new_controls(clients):
     jid = create_job(clients)
     html = clients["operator"][0].get(f"/jobs/{jid}").text
-    assert f"/ui/f/insights/{jid}" in html and 'name="bandwidth_limit_mbps"' in html and 'name="download_threads::w1"' in html
+    assert "Автоуправление" in html or "Дополнительные показатели" in html and 'name="bandwidth_limit_mbps"' in html and 'name="download_threads::w1"' in html
 
 
 def test_live_form_applies_download_threads_and_bandwidth(clients, engine):

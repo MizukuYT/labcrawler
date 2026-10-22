@@ -1,3 +1,4 @@
+{% from "_macros.html" import act with context %}
 <h2>Кластер координаторов (высокая доступность)</h2>
 <p class="muted">Все экземпляры работают с одной БД; фоновые процессы (возврат аренд, предупреждения, автомасштабирование, контроллер скорости, уведомления) выполняет лидер. Ответил вам: <strong class="mono">{{ self_node }}</strong>.</p>
 <div class="scroll"><table>
@@ -18,9 +19,9 @@
   <span>Раскатка: {% if rollout.enabled %}<span class="badge ok">включена</span>{% else %}<span class="badge">выключена</span>{% endif %}</span>
   <span class="muted">устаревших: {{ rollout.outdated }} · обновлено: {{ rollout.updated_total }}</span>
   {% if rollout.enabled %}
-  <button data-post="/ui/system/rollout" data-body='{"enabled": false}'>Остановить раскатку</button>
+  {{ act("/ui/system/rollout", 'Остановить раскатку', fields={'enabled': false}) }}
   {% else %}
-  <button class="primary" data-post="/ui/system/rollout" data-body='{"enabled": true, "reset_failures": true}' data-confirm="Агенты будут обновляться по одному: возвращают блоки, скачивают подписанный пакет и перезапускаются. Продолжить?">Включить раскатку</button>
+  {{ act("/ui/system/rollout", 'Включить раскатку', cls='primary', fields={'enabled': true, 'reset_failures': true}, confirm='Агенты будут обновляться по одному: возвращают блоки, скачивают подписанный пакет и перезапускаются. Продолжить?') }}
   {% endif %}
 </div>
 {% if rollout.current %}<p class="alert-info">Сейчас обновляется сервер с id <span class="mono">{{ rollout.current.worker_id }}</span>.</p>{% endif %}
@@ -43,13 +44,13 @@
     <th>Незавершённых заданий</th><th>Выполняющихся</th><th>ID в задании</th><th>Серверов в задании</th><th>Объём, байт</th><th></th></tr></thead>
   <tbody>
   <tr><td colspan="2"><strong>по умолчанию</strong></td><td></td>
-    <td colspan="6"><form data-post="/ui/system/quota/default" class="inline">
+    <td colspan="6"><form method="post" action="/ui/system/quota/default" class="inline"><input type="hidden" name="_csrf" value="{{ csrf }}">
       {% for f in quota_fields %}<input name="{{ f }}" type="number" min="0" value="{{ default_quota.get(f, "") }}" aria-label="{{ f }} по умолчанию" placeholder="—">{% endfor %}
       <button type="submit">Сохранить</button></form></td></tr>
   {% for u in users %}
     <tr><td>{{ u.username }}</td><td>{{ u.role }}</td>
       <td class="mono">заданий {{ u.usage.active_jobs }} (выполняется {{ u.usage.running_jobs }}) · {{ u.usage.total_bytes | bytes_h }}</td>
-      <td colspan="6"><form data-post="/ui/system/quota/{{ u.id }}" class="inline">
+      <td colspan="6"><form method="post" action="/ui/system/quota/{{ u.id }}" class="inline"><input type="hidden" name="_csrf" value="{{ csrf }}">
         {% for f in quota_fields %}<input name="{{ f }}" type="number" min="0" value="{{ u.quota.get(f, "") }}" aria-label="{{ f }} {{ u.username }}" placeholder="—">{% endfor %}
         <button type="submit">Сохранить</button></form></td></tr>
   {% endfor %}
@@ -64,15 +65,15 @@
   {% for c in channels %}
     <tr><td>{{ c.name }}</td><td>{{ c.kind }}</td><td>{{ c.min_level }}</td><td>{% if c.enabled %}<span class="badge ok">включён</span>{% else %}<span class="badge">выключен</span>{% endif %}</td>
       <td class="row">
-        <button data-post="/ui/system/channel/{{ c.id }}/test">Проверить</button>
-        <button data-post="/ui/system/channel/{{ c.id }}/toggle">{{ "Выключить" if c.enabled else "Включить" }}</button>
-        <button class="danger" data-post="/ui/system/channel/{{ c.id }}/delete" data-confirm="Удалить канал {{ c.name }}?">Удалить</button></td></tr>
+        {{ act('/ui/system/channel/' ~ (c.id) ~ '/test', 'Проверить') }}
+        {{ act('/ui/system/channel/' ~ (c.id) ~ '/toggle', ("Выключить" if c.enabled else "Включить")) }}
+        {{ act('/ui/system/channel/' ~ (c.id) ~ '/delete', 'Удалить', cls='danger', confirm='Удалить канал ' ~ c.name ~ '?', yes='Да, удалить') }}</td></tr>
   {% else %}<tr><td colspan="5" class="muted">каналов нет</td></tr>{% endfor %}
   </tbody>
 </table></div>
 
 <details class="card"><summary>Добавить канал: почта</summary>
-  <form data-post="/ui/system/channel" class="inline">
+  <form method="post" action="/ui/system/channel" class="inline"><input type="hidden" name="_csrf" value="{{ csrf }}">
     <input type="hidden" name="kind" value="email">
     <div><label for="en">Имя</label><input id="en" name="name" required maxlength="64"></div>
     <div><label for="eh">SMTP-сервер</label><input id="eh" name="config::smtp_host" required></div>
@@ -85,7 +86,7 @@
     <div><button class="primary" type="submit">Добавить</button></div>
   </form></details>
 <details class="card"><summary>Добавить канал: Telegram</summary>
-  <form data-post="/ui/system/channel" class="inline">
+  <form method="post" action="/ui/system/channel" class="inline"><input type="hidden" name="_csrf" value="{{ csrf }}">
     <input type="hidden" name="kind" value="telegram">
     <div><label for="tn">Имя</label><input id="tn" name="name" required maxlength="64"></div>
     <div><label for="tt">Ссылка на токен бота</label><input id="tt" name="config::bot_token_ref" required placeholder="/run/secrets/telegram_token"></div>
@@ -93,7 +94,7 @@
     <div><button class="primary" type="submit">Добавить</button></div>
   </form></details>
 <details class="card"><summary>Добавить канал: webhook</summary>
-  <form data-post="/ui/system/channel" class="inline">
+  <form method="post" action="/ui/system/channel" class="inline"><input type="hidden" name="_csrf" value="{{ csrf }}">
     <input type="hidden" name="kind" value="webhook">
     <div><label for="wn">Имя</label><input id="wn" name="name" required maxlength="64"></div>
     <div><label for="wu">URL</label><input id="wu" name="config::url" required placeholder="https://hooks.example.org/…"></div>

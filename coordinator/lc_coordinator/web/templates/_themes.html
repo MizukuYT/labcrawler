@@ -1,5 +1,5 @@
-<span class="themes" id="themes" role="group" aria-label="Тема оформления">
-  <button type="button" data-theme-set="light" aria-pressed="false" title="Светлая тема">☀ Светлая</button>
-  <button type="button" data-theme-set="dark" aria-pressed="false" title="Тёмная тема">☾ Тёмная</button>
-  <button type="button" data-theme-set="sakura" aria-pressed="false" title="Тема «Сакура»">🌸 Сакура</button>
+<span class="themes" role="group" aria-label="Тема оформления">
+  <form method="post" action="/theme" class="act"><button type="submit" name="theme" value="light" aria-pressed="{{ 'true' if theme == 'light' else 'false' }}" title="Светлая тема">☀ Светлая</button></form>
+  <form method="post" action="/theme" class="act"><button type="submit" name="theme" value="dark" aria-pressed="{{ 'true' if theme == 'dark' else 'false' }}" title="Тёмная тема">☾ Тёмная</button></form>
+  <form method="post" action="/theme" class="act"><button type="submit" name="theme" value="sakura" aria-pressed="{{ 'true' if theme == 'sakura' else 'false' }}" title="Тема «Сакура»">🌸 Сакура</button></form>
 </span>
