@@ -169,3 +169,11 @@ def test_track_kind():
     assert hls.track_kind(pl) == "fmp4"
     ts = parse_media("#EXTM3U\n#EXTINF:4,\nseg0.ts\n#EXTINF:4,\nseg1.ts\n#EXT-X-ENDLIST\n", "https://h/p.m3u8")
     assert hls.track_kind(ts) == "ts"
+
+
+async def test_empty_master_playlist_is_skipped_as_unavailable_stream_not_a_parse_error():
+    """Регрессия с настоящего kinescope.io: эфир без записи отдаёт мастер-плейлист из двух строк; это пропуск, а не окончательная ошибка."""
+    empty = {BASE: "#EXTM3U\n#EXT-X-VERSION:3\n"}
+    with pytest.raises(HlsError) as e:
+        await plan_stream(fetcher(empty), BASE)
+    assert e.value.code == "live_stream"

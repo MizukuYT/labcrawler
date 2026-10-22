@@ -174,7 +174,9 @@ def parse_media(text: str, base_url: str) -> MediaPlaylist:
 def pick_variant(m: Master, max_height: int | None = None) -> Variant:
     cands = [v for v in m.variants if not max_height or v.height <= max_height or v.height == 0] or m.variants
     if not cands:
-        raise HlsError("hls_parse_error", "в мастер-плейлисте нет вариантов")
+        # пустой мастер-плейлист (`#EXTM3U` без вариантов) отдают записи эфиров, которые ещё не начались или недоступны:
+        # скачивать нечего, это не ошибка разбора
+        raise HlsError("live_stream", "плейлист без вариантов: эфир не начался или запись недоступна")
     return max(cands, key=lambda v: (v.height, v.bandwidth))
 
 
@@ -259,6 +261,9 @@ async def plan_stream(fetch: FetchText, master_url: str, max_height: int | None 
     if master.protected:
         raise HlsError("protected_stream", "поток зашифрован/защищён DRM")
     if not master.variants:
+        if "#EXTINF" not in text:
+            # ни вариантов, ни сегментов: так выглядит запись эфира, который не начался или недоступен (проверено на kinescope.io)
+            raise HlsError("live_stream", "плейлист пуст: эфир не начался или запись недоступна")
         # допускаем, что по ссылке сразу лежит медиа-плейлист
         variant_uri, variant, audio = master_url, Variant(uri=master_url), None
         media_texts = [("video", master_url, text)]
