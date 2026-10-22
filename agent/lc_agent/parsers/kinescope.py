@@ -115,6 +115,11 @@ def _declares_drm(obj: Any) -> bool:
     return False
 
 
+def _d(v) -> dict:
+    """Поле страницы может оказаться не объектом (строка, список, null): разбор не должен падать на форме данных."""
+    return v if isinstance(v, dict) else {}
+
+
 def parse_page(text: str) -> PageMeta:
     po = _player_options(text)
     ld = _script_json(text, r'type=["\']application/ld\+json["\']')
@@ -133,16 +138,18 @@ def parse_page(text: str) -> PageMeta:
     meta = PageMeta(title=str(title).strip())
     if item:
         meta.video_uuid = item.get("id")
-        info = item.get("meta") or {}
+        info = _d(item.get("meta"))
         meta.page_url = info.get("url")
         meta.duration_s = info.get("duration")
-        ql = item.get("qualityLabels") or {}
+        ql = _d(item.get("qualityLabels"))
         meta.qualities = sorted(int(k) for k in ql if str(k).isdigit())
-        src = item.get("sources") or {}
-        hls = (src.get("hls") or {}).get("src") or (src.get("shakahls") or {}).get("src")
-        meta.hls_url = hls
-        poster = (item.get("poster") or {}).get("src") or {}
-        meta.poster_url = item.get("posterInPreview") or (poster.get("src") if isinstance(poster, dict) else None)
+        src = _d(item.get("sources"))
+        hls = _d(src.get("hls")).get("src") or _d(src.get("shakahls")).get("src")
+        meta.hls_url = hls if isinstance(hls, str) else None
+        poster = item.get("poster")                          # у разных материалов это строка-адрес или объект {src: ...}
+        poster_src = poster if isinstance(poster, str) else _d(poster).get("src")
+        pip = item.get("posterInPreview")
+        meta.poster_url = (pip if isinstance(pip, str) and pip else None) or (poster_src if isinstance(poster_src, str) else None)
         meta.extra = {k: info.get(k) for k in ("folderId", "projectId", "workspaceId", "type") if info.get(k)}
     meta.protected = _declares_drm(po) if po else False
     if meta.duration_s is None and ld:

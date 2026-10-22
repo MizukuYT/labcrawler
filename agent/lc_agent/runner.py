@@ -11,6 +11,7 @@ import asyncio
 import json
 import os
 import time
+import traceback
 from collections import Counter, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -441,7 +442,8 @@ class AgentRunner:
             try:
                 await self._process_chunk(ctx)
             except Exception as e:  # noqa: BLE001 — падение блока не должно убивать агента
-                self.log.error("ошибка обработки блока", op="chunk", chunk_id=ctx.chunk.chunk_id,
+                where = " | ".join(x.strip() for x in traceback.format_exc().strip().splitlines()[-4:])[:700]   # где именно упало
+                self.log.error(f"ошибка обработки блока: {e}; {where}", op="chunk", chunk_id=ctx.chunk.chunk_id,
                                result="error", error_code=type(e).__name__)
                 ctx.check_done = True
                 ctx.cancel.set()

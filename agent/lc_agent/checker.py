@@ -188,7 +188,7 @@ async def check_id(client: httpx.AsyncClient, i: int, cfg: CheckCfg, limiters: L
 async def _decide(client, i, url, final_url, body, r, cfg: CheckCfg, limiters, attempt, out: CheckOutcome, rng, sleep):
     try:
         meta = parse_page(body.decode(r.encoding or "utf-8", errors="replace"))
-    except ParseError:
+    except (ParseError, AttributeError, TypeError, KeyError, ValueError):       # непонятная страница — итог по одному ID, а не падение блока
         out.result = _result(i, "failed", "parse_error", r.status_code, attempt, url)
         return out
     meta.page_url = meta.page_url or final_url

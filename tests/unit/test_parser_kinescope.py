@@ -52,3 +52,22 @@ def test_changed_layout_raises_parse_error(bad):
 def test_missing_title_raises():
     with pytest.raises(ParseError):
         parse_page('<script>var playerOptions = {"playlist":[{"id":"x","title":"  "}]};</script>')
+
+
+def _page_with_item(item_json: str) -> str:
+    """Страница в формате kinescope: `var playerOptions = {...}` с одним элементом плейлиста."""
+    return ('<html><head><title>Тест</title></head><body><script>var playerOptions = {"playlist": [' + item_json + ']};</script></body></html>')
+
+
+@pytest.mark.parametrize("poster", ['"https://cdn.example/p.jpg"', '{"src": "https://cdn.example/p.jpg"}', "null", "[]", "5", '{"src": 5}'])
+def test_poster_may_be_a_string_object_or_junk(poster):
+    """Регрессия с настоящего kinescope.io: poster бывает строкой, разбор падал AttributeError, а блок возвращался по кругу."""
+    m = parse_page(_page_with_item('{"id": "u1", "title": "Видео", "poster": ' + poster + ', "meta": {"duration": 12}}'))
+    assert m.title == "Видео" and m.duration_s == 12
+    assert m.poster_url in (None, "https://cdn.example/p.jpg")
+
+
+@pytest.mark.parametrize("field", ['"meta": "x"', '"qualityLabels": []', '"sources": "hls"', '"sources": {"hls": "u", "shakahls": 3}'])
+def test_unexpected_shapes_of_nested_fields_do_not_raise(field):
+    m = parse_page(_page_with_item('{"title": "Видео", ' + field + '}'))
+    assert m.title == "Видео" and m.hls_url is None
