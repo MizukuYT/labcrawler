@@ -43,3 +43,31 @@ def test_remove_item_dir_deletes_only_that_item(tmp_path):
     assert remove_item_dir(tmp_path, 200673499) == 2
     assert not (tmp_path / "200" / "200673499").exists() and (tmp_path / "200" / "200673500" / "video.mp4").exists()
     assert remove_item_dir(tmp_path, 200673499) == 0                           # повтор безопасен
+
+
+async def test_heavy_file_work_does_not_block_the_event_loop(tmp_path):
+    """Регрессия: SHA-256 файла в сотни МБ и fsync считались в цикле событий, heartbeat опаздывал и сервер мигал «нет связи»."""
+    import asyncio
+    import time
+
+    from lc_agent import downloader
+
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"x" * (64 * 1024 * 1024))
+    gaps = []
+
+    async def ticker():
+        last = time.monotonic()
+        for _ in range(60):
+            await asyncio.sleep(0.01)
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+
+    t = asyncio.create_task(ticker())
+    sha = await asyncio.to_thread(downloader._sha_of, big)
+    with open(tmp_path / "w.bin", "wb") as f:
+        f.write(b"y" * 1024)
+        await asyncio.to_thread(downloader._flush_to_disk, f)
+    await t
+    assert sha.hexdigest() and max(gaps) < 0.5          # цикл событий жив, пока файл хешируется и сбрасывается на диск

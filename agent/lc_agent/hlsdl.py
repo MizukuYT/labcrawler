@@ -20,7 +20,7 @@ import httpx
 from lc_agent import hls
 from lc_agent.checker import MAX_PLAYLIST, Blocked, CheckCfg, DownloadPlan, _follow, host_allowed
 from lc_agent.downloader import (
-    GIB, Cancelled, Checkpoint, DiskLow, DownloadError, DownloadResult, _free, _meta_fields, _sha_of, write_metadata,
+    GIB, Cancelled, Checkpoint, DiskLow, DownloadError, DownloadResult, _flush_to_disk, _free, _meta_fields, _sha_of, write_metadata,
 )
 from lc_agent.journal import Journal
 from lc_agent.ratelimit import Limiters
@@ -99,7 +99,7 @@ async def hls_download(plan: DownloadPlan, dest_root: Path, meta: dict, *, clien
             ok = (dec is not None and dec[0] == fp and dec[1] == track.name and ck_saved.bytes_ok > 0 and ck_saved.sha
                   and tpart.stat().st_size >= ck_saved.bytes_ok)
             if ok:
-                prefix = _sha_of(tpart, ck_saved.bytes_ok)
+                prefix = await asyncio.to_thread(_sha_of, tpart, ck_saved.bytes_ok)     # не в цикле событий: иначе heartbeat опаздывает
                 if prefix.hexdigest() == ck_saved.sha:
                     with open(tpart, "r+b") as f:
                         f.truncate(ck_saved.bytes_ok)
@@ -136,9 +136,10 @@ async def hls_download(plan: DownloadPlan, dest_root: Path, meta: dict, *, clien
             os.replace(vfile, final)
             os.replace(afile, audio_final)
             info["muxed"] = False
-            info["tracks"] = [{"role": "video", "file": final.name}, {"role": "audio", "file": audio_final.name,
-                                                                      "sha256": _sha_of(audio_final).hexdigest()}]
-    sha = _sha_of(final).hexdigest()
+            a_sha = (await asyncio.to_thread(_sha_of, audio_final)).hexdigest()
+            info["tracks"] = [{"role": "video", "file": final.name}, {"role": "audio", "file": audio_final.name, "sha256": a_sha}]
+    # контрольная сумма всего файла (сотни МБ) считается в потоке: иначе цикл событий замирает на секунды и heartbeat опаздывает
+    sha = (await asyncio.to_thread(_sha_of, final)).hexdigest()
     res = DownloadResult(final, final.stat().st_size, plan.mime, sha, resumed=resumed)
     res.info = info
     write_metadata(dest_root, plan.item_id, _meta_fields(plan, meta, res, server, "completed"))
@@ -217,8 +218,7 @@ async def _download_track(track: hls.TrackPlan, part: Path, start_idx: int, h, h
                     on_progress(done_before + size, est or None)
                 if since_ck >= CHECKPOINT_BYTES or last_idx == len(track.chunks):
                     since_ck = 0
-                    f.flush()
-                    os.fsync(f.fileno())
+                    await asyncio.to_thread(_flush_to_disk, f)         # принудительная запись на диск — в потоке
                     if journal:
                         journal.set_checkpoint(item_id, _ck_encode(fp, track.name, last_idx), size, h.hexdigest())
                 await asyncio.sleep(0)

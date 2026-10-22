@@ -66,6 +66,12 @@ class DownloadResult:
     info: dict = field(default_factory=dict)     # сведения о HLS (дорожки, склейка)
 
 
+def _flush_to_disk(f) -> None:
+    """flush + fsync: на медленном диске занимает секунды, поэтому вызывается из потока, а не из цикла событий."""
+    f.flush()
+    os.fsync(f.fileno())
+
+
 def _free(path: Path) -> int:
     return shutil.disk_usage(path).free
 
@@ -157,7 +163,7 @@ async def download(plan: DownloadPlan, dest_root: Path, meta: dict, *, client: h
 
     # уже скачано ранее (повторная обработка по at-least-once): ничего не делаем
     if final.exists() and (plan.size is None or final.stat().st_size == plan.size):
-        sha = _sha_of(final).hexdigest()
+        sha = (await asyncio.to_thread(_sha_of, final)).hexdigest()
         res = DownloadResult(final, final.stat().st_size, plan.mime, sha, already_present=True)
         write_metadata(dest_root, plan.item_id, _meta_fields(plan, meta, res, server, "completed"))
         if journal:
@@ -213,7 +219,7 @@ async def _attempt(plan: DownloadPlan, d: Path, part: Path, final: Path, client,
         usable = (ck.bytes_ok > 0 and ck.etag is not None and ck.etag == plan.etag and plan.accept_ranges
                   and part.stat().st_size >= ck.bytes_ok and (plan.size is None or ck.bytes_ok < plan.size))
         if usable:
-            prefix = _sha_of(part, ck.bytes_ok)
+            prefix = await asyncio.to_thread(_sha_of, part, ck.bytes_ok)
             if prefix.hexdigest() == ck.sha:
                 with open(part, "r+b") as f:
                     f.truncate(ck.bytes_ok)          # отбрасываем непроверенный «хвост»
@@ -283,8 +289,7 @@ async def _attempt(plan: DownloadPlan, d: Path, part: Path, final: Path, client,
                                 on_progress(done, total)
                             if since_ck >= CHECKPOINT_EVERY:
                                 since_ck = 0
-                                f.flush()
-                                os.fsync(f.fileno())
+                                await asyncio.to_thread(_flush_to_disk, f)         # принудительная запись на диск — в потоке
                                 save_ck(done)               # периодический чекпоинт: переживает kill -9
                                 if free_fn(d) < reserve:
                                     raise DiskLow("свободное место опустилось ниже резерва")
