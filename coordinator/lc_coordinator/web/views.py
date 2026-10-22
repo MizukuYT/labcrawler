@@ -1,6 +1,11 @@
 """Веб-интерфейс координатора (раздел 11): серверные страницы + фрагменты, обновляемые раз в 3 с."""
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import json
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -145,6 +150,34 @@ def base_ctx(request: Request, user: CurrentUser | None) -> dict:
             "flash_ok": q.get("fok") != "0"}
 
 
+CONFIRM_MAX_AGE_S = 600
+
+
+def _confirm_sig(request: Request, payload: str) -> str:
+    key = request.app.state.settings.session_secret.encode()
+    return hmac.new(key, payload.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def confirm_url(request: Request, action: str, text: str, yes: str = "Да, выполнить", fields: dict | None = None) -> str:
+    """Ссылка на страницу «Вы уверены?». Действие, текст и поля подписаны: подменить их в адресе нельзя."""
+    back = request.url.path + (("?" + request.url.query) if request.url.query else "")
+    body = json.dumps({"a": action, "t": text, "y": yes, "f": {k: str(v) for k, v in (fields or {}).items()}, "b": back,
+                       "e": int(time.time()) + CONFIRM_MAX_AGE_S}, ensure_ascii=False, separators=(",", ":"))
+    payload = base64.urlsafe_b64encode(body.encode()).decode().rstrip("=")
+    return f"/confirm?p={payload}&s={_confirm_sig(request, payload)}"
+
+
+templates.env.globals["confirm_url"] = confirm_url
+
+
+def live_ctx(request: Request, path: str, live: str | None, interval: int = 4) -> dict:
+    """Автообновление страницы (meta refresh) и ссылка, которая его выключает/включает (чтобы спокойно прочитать и открыть блоки)."""
+    q = "&" if "?" in path else "?"
+    if live == "0":
+        return {"refresh": None, "live_link": (path, "▶ Включить автообновление")}
+    return {"refresh": interval, "refresh_url": path, "live_link": (f"{path}{q}live=0", "⏸ Не обновлять страницу")}
+
+
 def frag(request: Request, name: str, user: CurrentUser | None, **ctx) -> Markup:
     """Фрагмент страницы (панель, карточки серверов…), встроенный в саму страницу: обновляется перезагрузкой, без скриптов."""
     return Markup(templates.get_template(name).render({"request": request, **base_ctx(request, user), **ctx}))
@@ -204,6 +237,30 @@ def login_submit(request: Request, username: str = Form(...), password: str = Fo
     return resp
 
 
+@router.get("/more", response_class=HTMLResponse)
+def more_page(request: Request, user: CurrentUser = Depends(web_user)):
+    return render(request, "more.html", user, page="more")
+
+
+@router.get("/confirm", response_class=HTMLResponse)
+def confirm_page(request: Request, p: str = "", s: str = "", user: CurrentUser = Depends(web_user)):
+    """Страница «Вы уверены?»: без автообновления, поэтому окно не исчезает, пока читаете."""
+    try:
+        if not hmac.compare_digest(s, _confirm_sig(request, p)):
+            raise ValueError("подпись")
+        d = json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)).decode())
+        if d["e"] < time.time():
+            raise ValueError("срок")
+        action = str(d["a"])
+        if not action.startswith("/ui/") or ".." in action:
+            raise ValueError("адрес")
+    except (ValueError, KeyError, TypeError):
+        return render(request, "confirm.html", user, bad=True, page="")
+    back = d["b"] if str(d["b"]).startswith("/") and not str(d["b"]).startswith("//") else "/"
+    return render(request, "confirm.html", user, bad=False, page="", action=action, text=d["t"], yes=d["y"],
+                  fields=d["f"], back=back)
+
+
 @router.post("/theme")
 async def set_theme(request: Request):
     """Выбор темы оформления: запоминается cookie, доступен и до входа (настройка внешнего вида, а не действие над данными)."""
@@ -231,13 +288,13 @@ def logout(request: Request, user: CurrentUser = Depends(web_user), s: Session =
 # ----------------------------------------------------------------- панель
 
 @router.get("/", response_class=HTMLResponse)
-def dashboard(request: Request, job: str | None = None, user: CurrentUser = Depends(web_user),
+def dashboard(request: Request, job: str | None = None, live: str | None = None, user: CurrentUser = Depends(web_user),
               s: Session = Depends(get_session)):
     j = pick_job(s, opt_int(job, "job"))
     body = (frag(request, "f_dashboard.html", user, d=vm.dashboard_vm(s, j)) if j is not None else
             frag(request, "f_empty.html", user, text="Заданий пока нет. Создайте первое на странице «Задания»."))
     return render(request, "dashboard.html", user, job=j, jobs=jobs_list(s), page="dashboard", frag=body,
-                  refresh=3, refresh_url="/" + (f"?job={j.id}" if j is not None else ""))
+                  **live_ctx(request, "/" + (f"?job={j.id}" if j is not None else ""), live))
 
 
 @router.get("/ui/f/dashboard", response_class=HTMLResponse)
@@ -252,9 +309,9 @@ def f_dashboard(request: Request, job: str | None = None, user: CurrentUser = De
 # ----------------------------------------------------------------- серверы
 
 @router.get("/workers", response_class=HTMLResponse)
-def workers_page(request: Request, user: CurrentUser = Depends(web_user), s: Session = Depends(get_session)):
+def workers_page(request: Request, live: str | None = None, user: CurrentUser = Depends(web_user), s: Session = Depends(get_session)):
     body = frag(request, "f_workers.html", user, workers=vm.workers_vm(s, None))
-    return render(request, "workers.html", user, page="workers", frag=body, refresh=3, refresh_url="/workers")
+    return render(request, "workers.html", user, page="workers", frag=body, **live_ctx(request, "/workers", live))
 
 
 @router.get("/workers/new", response_class=HTMLResponse)
@@ -269,13 +326,13 @@ def f_workers(request: Request, job: str | None = None, user: CurrentUser = Depe
 
 
 @router.get("/workers/{worker_id}", response_class=HTMLResponse)
-def worker_page(request: Request, worker_id: uuid.UUID, user: CurrentUser = Depends(web_user),
+def worker_page(request: Request, worker_id: uuid.UUID, live: str | None = None, user: CurrentUser = Depends(web_user),
                 s: Session = Depends(get_session)):
     w = s.get(m.Worker, worker_id)
     if not w:
         raise HTTPException(404, "сервер не найден")
     body = frag(request, "f_worker.html", user, v=vm.worker_vm(s, w, vm.db_now(s)), hist=vm.worker_history(s, w.id))
-    return render(request, "worker.html", user, w=w, page="workers", frag=body, refresh=3, refresh_url=f"/workers/{w.id}")
+    return render(request, "worker.html", user, w=w, page="workers", frag=body, **live_ctx(request, f"/workers/{w.id}", live))
 
 
 @router.get("/ui/f/worker/{worker_id}", response_class=HTMLResponse)

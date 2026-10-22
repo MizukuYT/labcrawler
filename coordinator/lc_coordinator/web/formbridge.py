@@ -20,13 +20,17 @@ MAX_BODY = 256 * 1024
 FLASH_MAX = 400
 
 
-def form_to_json(body: bytes) -> tuple[dict, str]:
-    """(вложенный словарь без пустых значений, CSRF-токен)."""
+def form_to_json(body: bytes) -> tuple[dict, str, str]:
+    """(вложенный словарь без пустых значений, CSRF-токен, адрес возврата из поля _back)."""
     out: dict = {}
     csrf = ""
+    back = ""
     for k, v in parse_qsl(body.decode("utf-8", "replace"), keep_blank_values=True):
         if k == "_csrf":
             csrf = v
+            continue
+        if k == "_back":
+            back = v
             continue
         if v == "":
             continue
@@ -38,7 +42,7 @@ def form_to_json(body: bytes) -> tuple[dict, str]:
                 nxt = cur[p] = {}
             cur = nxt
         cur[parts[-1]] = v
-    return out, csrf
+    return out, csrf, back
 
 
 def safe_back(referer: str | None, host: str | None) -> str:
@@ -104,7 +108,7 @@ class FormBridge:
                 return await self._reply(send, 413, b"too large", "text/plain")
             if not msg.get("more_body"):
                 break
-        data, csrf = form_to_json(body)
+        data, csrf, back_field = form_to_json(body)
         raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
         hdrs = [(k, v) for k, v in scope["headers"] if k.lower() not in (b"content-type", b"content-length", b"x-csrf-token")]
         hdrs += [(b"content-type", b"application/json"), (b"content-length", str(len(raw)).encode()),
@@ -119,7 +123,9 @@ class FormBridge:
                 return {"type": "http.request", "body": raw, "more_body": False}
             return await receive()
 
-        back = safe_back((headers.get(b"referer") or b"").decode("latin-1") or None, (headers.get(b"host") or b"").decode("latin-1"))
+        host = (headers.get(b"host") or b"").decode("latin-1")
+        back = safe_back(("https://" + host + back_field) if back_field.startswith("/") and not back_field.startswith("//")
+                         else (headers.get(b"referer") or b"").decode("latin-1") or None, host)
         start: dict = {}
         chunks: list[bytes] = []
 

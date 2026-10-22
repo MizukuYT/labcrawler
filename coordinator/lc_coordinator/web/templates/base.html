@@ -17,14 +17,8 @@
     <a href="/" {% if page == 'dashboard' %}class="active"{% endif %}>Панель</a>
     <a href="/workers" {% if page == 'workers' %}class="active"{% endif %}>Серверы</a>
     <a href="/jobs" {% if page == 'jobs' %}class="active"{% endif %}>Задания</a>
-    <a href="/items" {% if page == 'items' %}class="active"{% endif %}>Результаты</a>
     <a href="/library" {% if page == 'library' %}class="active"{% endif %}>Библиотека</a>
-    <a href="/logs" {% if page == 'logs' %}class="active"{% endif %}>Журнал</a>
-    {% if user.role >= Role.administrator %}<a href="/audit" {% if page == 'audit' %}class="active"{% endif %}>Аудит</a>{% endif %}
-    <details class="more"><summary>Ещё ▾</summary><div class="more-in">
-      <a href="/traces" {% if page == 'traces' %}class="active"{% endif %}>Трассировки</a>
-      {% if user.role >= Role.administrator %}<a href="/system" {% if page == 'system' %}class="active"{% endif %}>Система</a>{% endif %}
-    </div></details>
+    <a href="/more" {% if page in ('more', 'items', 'logs', 'audit', 'traces', 'trace', 'system') %}class="active"{% endif %}>Ещё</a>
   </nav>
   {% include "_themes.html" %}
   <span class="who" title="роль: {{ user.role.name }}">{{ user.username }}</span>

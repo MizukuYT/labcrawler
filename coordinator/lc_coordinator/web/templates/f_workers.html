@@ -1,4 +1,5 @@
 {% if not workers %}<p class="muted">Серверов пока нет.{% if user.role >= Role.administrator %} Добавьте первый кнопкой «＋ Добавить сервер» выше.{% endif %}</p>{% endif %}
+{% set expand = true %}
 <div class="grid wide">
 {% for w in workers %}{% include "f_workers_one.html" %}
 {% endfor %}

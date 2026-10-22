@@ -55,9 +55,9 @@ def test_pages_render_for_roles_and_system_is_admin_only(clients, engine):
     html = ca.get("/ui/f/system").text
     for needle in ("Кластер координаторов", "Автоматическое обновление агентов", "Квоты", "Каналы уведомлений"):
         assert needle in html
-    nav = clients["viewer"][0].get("/traces").text
-    assert 'href="/traces"' in nav and 'href="/system"' not in nav
-    assert 'href="/system"' in ca.get("/traces").text
+    more = clients["viewer"][0].get("/more").text
+    assert 'href="/traces"' in more and 'href="/system"' not in more
+    assert 'href="/system"' in ca.get("/more").text
 
 
 def test_insights_fragment_shows_all_extension_blocks(clients, engine):

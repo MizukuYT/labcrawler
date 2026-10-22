@@ -20,7 +20,8 @@
     <div class="muted">{{ d.done | bytes_h }} / {{ d.total | bytes_h }} · {{ d.speed | rate_h }}</div>
   </div>
   {% endfor %}
-  <details class="sub" data-k="w:{{ w.name }}"{% if expand %} open{% endif %}><summary>Все показатели</summary>
+  {% if expand %}
+  <h3>Все показатели</h3>
   <dl class="kv">
     <dt>Агент</dt><dd>{{ w.agent_version or '—' }}{% if w.build_id %} <span class="muted mono">сборка {{ w.build_id }}</span>{% endif %}</dd>
     <dt>Heartbeat</dt><dd>{{ w.heartbeat_age | ago_h }}</dd>
@@ -38,5 +39,7 @@
     <dt>Ошибки</dt><dd>{{ w.errors }} <span class="muted">(повторов: {{ w.retries }})</span></dd>
     <dt>Время работы</dt><dd>{{ w.uptime | dur_h }}</dd>
   </dl>
-  </details>
+  {% else %}
+  <p class="more"><a href="/workers/{{ w.id }}">Все показатели →</a></p>
+  {% endif %}
 </article>

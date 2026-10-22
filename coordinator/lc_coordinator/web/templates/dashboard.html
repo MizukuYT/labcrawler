@@ -2,7 +2,8 @@
 {% block title %}Панель · LabCrawler{% endblock %}
 {% block content %}
 <h1>Панель</h1>
-<p class="lead">Ход выбранного задания в реальном времени: прогресс, скорость, ошибки и серверы. Обновляется каждые 3 секунды.</p>
+<p class="lead">Ход выбранного задания в реальном времени: прогресс, скорость, ошибки и серверы. Обновляется каждые 4 секунды.</p>
+{% if live_link %}<p class="live"><a href="{{ live_link[0] }}">{{ live_link[1] }}</a></p>{% endif %}
 {% if jobs %}
 <form method="get" action="/" class="row">
   <label for="jobsel" class="muted">Задание</label>

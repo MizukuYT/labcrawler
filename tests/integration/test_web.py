@@ -332,13 +332,13 @@ def test_dashboard_has_controls_and_next_step_hint_for_operator(lc_app, engine):
     jid, _ = seed_dashboard(engine)
     co, _ = login_form(lc_app, "operator")
     html = co.get(f"/ui/f/dashboard?job={jid}").text
-    assert f'action="/ui/jobs/{jid}/pause"' in html and f'action="/ui/jobs/{jid}/stop"' in html
+    assert f'action="/ui/jobs/{jid}/pause"' in html and re.search(r'href="/confirm\?p=[^"]+"[^>]*>■ Остановить</a>', html)
     assert f'action="/ui/jobs/{jid}/start"' not in html                             # уже запущено
     assert 'class="hint"' in html
     r = co.post(f"/ui/jobs/{jid}/pause", headers={"X-CSRF-Token": csrf_of(co)})
     assert r.status_code == 200 and "pausing" in r.json()["message"] and "ставится на паузу" in r.json()["message"]
     html = co.get(f"/ui/f/dashboard?job={jid}").text
-    assert "Серверы дорабатывают начатое" in html and f'action="/ui/jobs/{jid}/stop"' in html   # мягкая пауза: ждём агентов
+    assert "Серверы дорабатывают начатое" in html and "■ Остановить</a>" in html   # мягкая пауза: ждём агентов
     assert f'action="/ui/jobs/{jid}/pause"' not in html
 
 
@@ -347,8 +347,12 @@ def test_menu_keeps_log_and_audit_visible_and_results_have_quick_filters(lc_app,
     ca, _ = login_form(lc_app, "administrator")
     cv, _ = login_form(lc_app, "viewer")
     nav = ca.get("/").text
-    assert '<a href="/logs"' in nav and '<a href="/audit"' in nav and 'href="/system"' in nav
-    assert '<a href="/audit"' not in cv.get("/").text                                   # аудит — только администратору
+    assert nav.count('<nav class="nav"') == 1 and 'href="/more"' in nav and 'href="/library"' in nav       # в меню 4 пункта и «Ещё»
+    assert 'href="/items"' not in nav and 'href="/logs"' not in nav and "<details" not in nav            # остальное — на странице «Ещё»
+    more = ca.get("/more").text
+    assert all(f'href="{p}"' in more for p in ("/items", "/logs", "/audit", "/traces", "/system"))
+    vmore = cv.get("/more").text
+    assert 'href="/logs"' in vmore and 'href="/items"' in vmore and 'href="/audit"' not in vmore and 'href="/system"' not in vmore  # роли
     items = cv.get(f"/items?job={jid}").text
     assert f"/items?job={jid}&status=completed" in items and "скачанные" in items
     for path in ("/", "/workers", "/jobs", "/items", "/logs", "/audit"):

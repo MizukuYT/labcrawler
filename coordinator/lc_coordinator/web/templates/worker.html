@@ -12,5 +12,6 @@
   {{ act('/ui/workers/' ~ (w.id) ~ '/rotate-token', 'Ротация токена', cls='danger', confirm='Отозвать токен агента? Агент перестанет работать, пока не зарегистрируется заново.') }}
 </div>
 {% endif %}
+{% if live_link %}<p class="live"><a href="{{ live_link[0] }}">{{ live_link[1] }}</a></p>{% endif %}
 {{ frag }}
 {% endblock %}

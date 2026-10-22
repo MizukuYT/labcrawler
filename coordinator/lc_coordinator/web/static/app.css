@@ -160,3 +160,12 @@ video.player-video { width: 100%; max-height: 74vh; background: #000; border-rad
 .themes form.act button { padding: 3px 10px; border: 0; border-radius: 999px; background: transparent; font-size: .85rem; }
 a.btn.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 a.btn.primary:hover { background: var(--accent); filter: brightness(1.08); }
+
+.confirm-card { max-width: 560px; }
+.confirm-text { font-size: 1.05rem; margin: 0 0 12px; }
+.live { margin: -.5rem 0 .9rem; font-size: .88rem; }
+p.more { margin: 8px 0 0; }
+
+a.tile { display: flex; flex-direction: column; gap: 4px; color: var(--text); text-decoration: none; }
+a.tile:hover { border-color: var(--accent); text-decoration: none; }
+a.tile strong { color: var(--accent); font-size: 1.05rem; }

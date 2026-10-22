@@ -18,8 +18,8 @@ def form(client, url, data, referer="https://testserver/jobs"):
 
 def test_form_to_json_nesting_and_empty_fields():
     body = b"_csrf=T&name=%D0%B0&srv%3A%3Aw1=on&thr%3A%3Aw1=3&rate=&url=http%3A%2F%2Fx%2F%7Bid%7D"
-    data, csrf = fb.form_to_json(body)
-    assert csrf == "T" and data == {"name": "а", "srv": {"w1": "on"}, "thr": {"w1": "3"}, "url": "http://x/{id}"}
+    data, csrf, back = fb.form_to_json(body + b"&_back=%2Fjobs%2F3")
+    assert back == "/jobs/3" and csrf == "T" and data == {"name": "а", "srv": {"w1": "on"}, "thr": {"w1": "3"}, "url": "http://x/{id}"}
 
 
 @pytest.mark.parametrize("ref,host,expected", [
@@ -53,8 +53,11 @@ def test_job_buttons_work_as_plain_forms_and_stop_asks_for_confirmation(lc_app, 
     jid, _ = seed_dashboard(engine)
     co, _ = login_form(lc_app, "operator")
     page = co.get(f"/jobs/{jid}").text
-    assert re.search(r'<details class="confirm"><summary class="btn danger"[^>]*>Остановить</summary>', page)   # подтверждение без скрипта
-    assert "Да, выполнить" in page
+    link = re.search(r'<a class="btn danger" href="(/confirm\?p=[^"]+)"[^>]*>Остановить</a>', page)           # подтверждение — отдельная страница
+    assert link and '<details class="confirm"' not in page
+    ask = co.get(link.group(1).replace("&amp;", "&"))
+    assert ask.status_code == 200 and "Вы уверены?" in ask.text and "Остановить немедленно" in ask.text and "refresh" not in ask.text
+    assert 'name="_back" value="/jobs/%d"' % jid in ask.text and 'action="/ui/jobs/%d/stop"' % jid in ask.text
     r = form(co, f"/ui/jobs/{jid}/pause", {}, referer=f"https://testserver/jobs/{jid}")
     assert r.status_code == 303 and r.headers["location"].startswith(f"/jobs/{jid}?flash=") and "fok=1" in r.headers["location"]
     assert "pausing" in co.get(r.headers["location"]).text or "паузу" in co.get(r.headers["location"]).text
@@ -117,3 +120,41 @@ def test_ssh_command_goes_through_policy_audit_and_role(lc_app, engine, monkeypa
     with Session(engine) as s:
         acts = [a.action for a in s.query(m.AuditLog).filter(m.AuditLog.action.like("ssh.%")).order_by(m.AuditLog.id)]
     assert acts == ["ssh.command", "ssh.command_denied"]
+
+
+def _confirm_for(client, path):
+    html = client.get(path).text
+    m_ = re.search(r'href="(/confirm\?p=[^"]+)"', html)
+    return m_.group(1).replace("&amp;", "&") if m_ else None
+
+
+def test_confirmation_page_is_signed_has_no_auto_refresh_and_returns_to_the_job(lc_app, engine):
+    jid, _ = seed_dashboard(engine)
+    co, _ = login_form(lc_app, "operator")
+    url = _confirm_for(co, f"/jobs/{jid}")
+    assert url
+    ok = co.get(url)
+    assert ok.status_code == 200 and "http-equiv" not in ok.text and "Да, выполнить" in ok.text
+    tampered = url.replace("p=", "p=A", 1)
+    bad = co.get(tampered)
+    assert bad.status_code == 200 and "Ссылка недействительна" in bad.text and 'action="/ui/' not in bad.text
+    bad2 = co.get(re.sub(r"s=[0-9a-f]+", "s=" + "0" * 32, url))
+    assert "Ссылка недействительна" in bad2.text
+    anon = TestClient(lc_app, base_url="https://testserver", follow_redirects=False)
+    assert anon.get(url).status_code == 303                                                         # без входа страница недоступна
+    r = co.post(f"/ui/jobs/{jid}/stop", data={"_csrf": csrf_of(co), "_back": f"/jobs/{jid}"}, headers={"Referer": "https://testserver" + url})
+    assert r.status_code == 303 and r.headers["location"].startswith(f"/jobs/{jid}?flash=")         # вернулись на задание, а не на страницу подтверждения
+    evil = co.post(f"/ui/jobs/{jid}/start", data={"_csrf": csrf_of(co), "_back": "//evil.example/x"}, headers={"Referer": "https://testserver/jobs"})
+    assert evil.status_code == 303 and evil.headers["location"].startswith("/jobs?") and "evil" not in evil.headers["location"]
+
+
+def test_live_refresh_can_be_paused_from_the_page(lc_app, engine):
+    jid, wid = seed_dashboard(engine)
+    c, _ = login_form(lc_app, "viewer")
+    for path in ("/", "/workers", f"/workers/{wid}"):
+        on = c.get(path).text
+        assert 'http-equiv="refresh" content="4;url=' in on and "live=0" in on, path
+        sep = "&" if "?" in path else "?"
+        off = c.get(f"{path}{sep}live=0").text
+        assert "http-equiv" not in off and "Включить автообновление" in off, path
+    assert "<details" not in c.get("/workers").text                                                 # на живой странице нет блоков, которые схлопывало бы обновление

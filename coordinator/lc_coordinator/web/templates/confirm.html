@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Подтверждение · LabCrawler{% endblock %}
+{% block content %}
+{% if bad %}
+<h1>Ссылка недействительна</h1>
+<p class="alert">Подтверждение устарело или ссылка повреждена. Вернитесь на страницу и нажмите кнопку ещё раз.</p>
+<p><a class="btn" href="/">← На панель</a></p>
+{% else %}
+<h1>Вы уверены?</h1>
+<div class="card confirm-card">
+  <p class="confirm-text">{{ text }}</p>
+  <form method="post" action="{{ action }}" class="row"><input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="_back" value="{{ back }}">
+    {%- for k, v in fields.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+    <button type="submit" class="danger">{{ yes }}</button>
+    <a class="btn" href="{{ back }}">Отмена</a>
+  </form>
+</div>
+{% endif %}
+{% endblock %}

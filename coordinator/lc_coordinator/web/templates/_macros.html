@@ -3,10 +3,7 @@
 {%- if disabled -%}
 <button type="button" class="{{ cls }}" disabled{% if title %} title="{{ title }}"{% endif %}>{{ label }}</button>
 {%- elif confirm -%}
-<details class="confirm"><summary class="btn {{ cls }}"{% if title %} title="{{ title }}"{% endif %}>{{ label }}</summary>
-  <form method="post" action="{{ url }}" class="confirm-box"><input type="hidden" name="_csrf" value="{{ csrf }}">
-    {%- for k, v in (fields or {}).items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
-    <p>{{ confirm }}</p><button type="submit" class="{{ cls }}">{{ yes }}</button></form></details>
+<a class="btn {{ cls }}" href="{{ confirm_url(request, url, confirm, yes, fields) }}"{% if title %} title="{{ title }}"{% endif %}>{{ label }}</a>
 {%- else -%}
 <form method="post" action="{{ url }}" class="act"><input type="hidden" name="_csrf" value="{{ csrf }}">
   {%- for k, v in (fields or {}).items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor -%}

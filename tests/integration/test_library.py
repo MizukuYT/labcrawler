@@ -1,4 +1,5 @@
 """Библиотека скачанных файлов: список, потоковый просмотр с перемоткой (Range), удаление, безопасность путей; темы оформления."""
+import re
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -122,7 +123,7 @@ def test_library_lists_downloaded_files_with_role_based_actions(lc_app, engine, 
     assert "Лекция 1 &lt;b&gt;" in page and "<b>" not in page.split("Лекция 1")[1][:20]        # название экранировано
     assert "200673499" in page and f'/library/watch/{fid}"' in page and "Скачать" in page and "w1" in page
     assert "/ui/library/" not in page and "Удалить" not in page                                  # наблюдатель удалять не может
-    assert f'action="/ui/library/{fid}/delete"' in ca.get("/library").text
+    assert re.search(r'<a class="btn danger" href="/confirm\?p=[^"]+"[^>]*>🗑 Удалить</a>', ca.get("/library").text)   # удаление — через страницу подтверждения
     assert "Файлов: <strong>1</strong>" in page
     for q, found in (("200673499", True), ("лекция", True), ("Лекция", True), ("999", False), ("w9", False)):
         assert (f'/library/watch/{fid}"' in cv.get("/library", params={"q": q}).text) is found, q

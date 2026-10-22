@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Ещё · LabCrawler{% endblock %}
+{% block content %}
+<h1>Ещё</h1>
+<p class="lead">Страницы, которые нужны реже: результаты проверки по каждому ID, журнал событий, аудит действий и служебные настройки.</p>
+<div class="grid wide more-grid">
+  <a class="card tile" href="/items"><strong>Результаты</strong><span class="muted">Каждый проверенный ID: найден ли материал, скачан ли файл. Фильтры и выгрузка в CSV/JSON.</span></a>
+  <a class="card tile" href="/logs"><strong>Журнал событий</strong><span class="muted">Что происходило: выдача блоков, ошибки, предупреждения. Поиск по заданию, серверу, ID, времени.</span></a>
+  {% if user.role >= Role.administrator %}
+  <a class="card tile" href="/audit"><strong>Аудит</strong><span class="muted">Кто и что делал: входы, запуск заданий, добавление серверов, команды по SSH.</span></a>
+  {% endif %}
+  <a class="card tile" href="/traces"><strong>Трассировки</strong><span class="muted">Путь запросов между координатором и агентами (дополнительное задание).</span></a>
+  {% if user.role >= Role.administrator %}
+  <a class="card tile" href="/system"><strong>Система</strong><span class="muted">Кластер координаторов, автообновление агентов, квоты, уведомления (дополнительные задания).</span></a>
+  {% endif %}
+</div>
+{% endblock %}
