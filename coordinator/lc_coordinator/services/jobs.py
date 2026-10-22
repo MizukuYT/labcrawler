@@ -424,7 +424,7 @@ def list_items(s: Session, job_id: int, *, status: str | None = None, worker: st
     f = (
         select(m.FileRec.storage_path, m.FileRec.checksum, m.FileRec.downloaded_at, m.FileRec.replica_uri,
                m.FileRec.dedup_of, m.Download.item_id)
-        .join(m.Download, m.Download.id == m.FileRec.download_id)
+        .join(m.Download, m.Download.id == m.FileRec.download_id).where(m.FileRec.deleted_at.is_(None))
         .order_by(m.Download.item_id, m.FileRec.id.desc()).distinct(m.Download.item_id).subquery()
     )
     canon_f, canon_d, canon_i = aliased(m.FileRec), aliased(m.Download), aliased(m.Item)      # оригинал, на который ссылается дубликат

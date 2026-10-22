@@ -1,16 +1,30 @@
+/* Темы: светлая (по умолчанию), тёмная и «Сакура». Выбор — кнопками в шапке (хранится в браузере); пока не выбрано — как в системе. */
 :root {
+  color-scheme: light;
   --bg: #f5f6f8; --surface: #ffffff; --text: #1c2330; --muted: #5d6879; --line: #dde1e8;
   --accent: #2557d6; --accent-text: #ffffff; --ok: #1a7f37; --warn: #9a6700; --err: #c62828; --info: #0b6aa8;
   --ok-bg: #e5f5ea; --warn-bg: #fff3d6; --err-bg: #fde8e8; --info-bg: #e3f1fb;
   --radius: 10px; --gutter: 16px;
 }
-:root:not([data-theme="light"]) { color-scheme: light dark; }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #12161d; --surface: #1a2029; --text: #e6e9ef; --muted: #9aa5b6; --line: #2b3441;
+  --accent: #6c9bff; --accent-text: #0d1117; --ok: #4cc26b; --warn: #e3b341; --err: #ff7b72; --info: #58a6ff;
+  --ok-bg: #12301c; --warn-bg: #3a2e0e; --err-bg: #3d1818; --info-bg: #0f2a40;
+}
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
     --bg: #12161d; --surface: #1a2029; --text: #e6e9ef; --muted: #9aa5b6; --line: #2b3441;
     --accent: #6c9bff; --accent-text: #0d1117; --ok: #4cc26b; --warn: #e3b341; --err: #ff7b72; --info: #58a6ff;
     --ok-bg: #12301c; --warn-bg: #3a2e0e; --err-bg: #3d1818; --info-bg: #0f2a40;
   }
+}
+:root[data-theme="sakura"] {
+  color-scheme: light;
+  --bg: #fff3f7; --surface: #fffafc; --text: #4a2636; --muted: #8a5d70; --line: #f3cfdc;
+  --accent: #c2306a; --accent-text: #ffffff; --ok: #2a7d4f; --warn: #94600a; --err: #b3203a; --info: #a8407a;
+  --ok-bg: #e6f4ea; --warn-bg: #fff0d4; --err-bg: #fde3e8; --info-bg: #fbe4ee;
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
@@ -90,3 +104,42 @@ details.add > summary { font-size: 1.05rem; color: var(--accent); }
 input.narrow { width: 90px; }
 label.inl { display: inline; margin: 0; color: var(--text); font-size: .95rem; }
 input.wide-in { width: 100%; }
+
+.lead { color: var(--muted); margin: -.4rem 0 .9rem; max-width: 900px; }
+.hint { margin: 4px 0 10px; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--info-bg); border-radius: 6px; }
+.hint:empty { display: none; }
+.small { font-size: .8rem; font-weight: 400; }
+.chips a { padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: .85rem; }
+.chips a.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+
+/* библиотека */
+.acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+a.btn { display: inline-block; text-decoration: none; }
+a.btn:hover { text-decoration: none; background: var(--line); }
+dialog.player { width: min(960px, 96vw); padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--surface); color: var(--text); }
+dialog.player::backdrop { background: rgba(0, 0, 0, .65); }
+.player-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; }
+dialog.player video { width: 100%; max-height: 72vh; background: #000; border-radius: 8px; }
+
+/* переключатель темы */
+.themes { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg); }
+.themes button { padding: 3px 10px; border: 0; border-radius: 999px; background: transparent; font-size: .85rem; }
+.themes button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); }
+
+/* тема «Сакура»: лепестки медленно падают на фоне (под карточками, не мешают чтению) */
+:root[data-theme="sakura"] body {
+  background-image:
+    radial-gradient(1200px 500px at 100% -10%, rgba(255, 183, 208, .45), transparent 70%),
+    radial-gradient(900px 500px at -10% 110%, rgba(255, 205, 224, .55), transparent 70%);
+  background-attachment: fixed;
+}
+:root[data-theme="sakura"] body::before {
+  content: ""; position: fixed; inset: -320px 0 0 0; z-index: 0; pointer-events: none; opacity: .7;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='360' height='360'><defs><g id='f'><g fill='%23f8b4cd'><ellipse cx='0' cy='-8' rx='5.5' ry='8.5' transform='rotate(0)'/><ellipse cx='0' cy='-8' rx='5.5' ry='8.5' transform='rotate(72)'/><ellipse cx='0' cy='-8' rx='5.5' ry='8.5' transform='rotate(144)'/><ellipse cx='0' cy='-8' rx='5.5' ry='8.5' transform='rotate(216)'/><ellipse cx='0' cy='-8' rx='5.5' ry='8.5' transform='rotate(288)'/></g><circle r='2.4' fill='%23e8749e'/></g><path id='p' d='M0 0C7-9 18-6 14 5C11 12 3 11 0 6C-3 11-11 12-14 5C-18-6-7-9 0 0Z' fill='%23fbc6d8' transform='scale(.8)'/></defs><use href='%23f' transform='translate(50 60) rotate(15) scale(1.1)'/><use href='%23f' transform='translate(270 120) rotate(-20) scale(.8)'/><use href='%23f' transform='translate(160 250) rotate(40) scale(1.3)'/><use href='%23f' transform='translate(320 320) rotate(5) scale(.7)'/><use href='%23p' transform='translate(120 120) rotate(30)'/><use href='%23p' transform='translate(300 230) rotate(-50)'/><use href='%23p' transform='translate(30 200) rotate(80)'/></svg>");
+  background-size: 360px 360px; animation: petals 38s linear infinite;
+}
+:root[data-theme="sakura"] .top, :root[data-theme="sakura"] main { position: relative; z-index: 1; }
+@keyframes petals { from { background-position: 0 0; } to { background-position: -180px 360px; } }
+@media (prefers-reduced-motion: reduce) { :root[data-theme="sakura"] body::before { animation: none; } }
+.themes-float { position: fixed; top: 10px; right: 12px; z-index: 6; }

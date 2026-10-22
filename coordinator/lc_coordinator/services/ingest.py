@@ -160,7 +160,7 @@ def link_duplicates(s: Session, w: m.Worker, job_id: int, cands: list[tuple[int,
         return (select(m.FileRec.id, m.FileRec.checksum, m.FileRec.size, m.FileRec.storage_path, m.FileRec.server_name,
                        m.FileRec.dedup_of, m.Download.item_id, m.Item.external_id)
                 .join(m.Download, m.Download.id == m.FileRec.download_id).join(m.Item, m.Item.id == m.Download.item_id)
-                .where(m.Item.job_id == job_id, m.FileRec.checksum.in_(sums)))
+                .where(m.Item.job_id == job_id, m.FileRec.checksum.in_(sums), m.FileRec.deleted_at.is_(None)))
 
     # оригинал группы — самый ранний файл без dedup_of; берём по одному на группу, а не все файлы с такой суммой
     # (иначе при множестве одинаковых файлов каждый пакет читал бы всю группу: квадратичный рост)

@@ -2,12 +2,13 @@
 {% block title %}Задания · LabCrawler{% endblock %}
 {% block content %}
 <h1>Задания</h1>
+<p class="lead">Задание — это диапазон ID, который нужно проверить, и серверы, которые будут это делать. Создайте задание ниже, затем откройте его и нажмите «Запустить».</p>
 <div class="scroll"><table>
   <thead><tr><th>#</th><th>Название</th><th>Состояние</th><th>Диапазон</th><th>Создано</th><th></th></tr></thead>
   <tbody>
   {% for j in jobs %}
     <tr>
-      <td>{{ j.id }}</td><td>{{ j.name }}</td><td><span class="badge {{ j.state }}">{{ j.state }}</span></td>
+      <td>{{ j.id }}</td><td>{{ j.name }}</td><td><span class="badge {{ j.state }}" title="код: {{ j.state }}">{{ j.state | ru }}</span></td>
       <td class="mono">[{{ j.range['from'] }}, {% if j.range['to'] is none %}∞){% else %}{{ j.range['to'] }}]{% endif %}</td>
       <td>{{ j.created_at | dt_h }}</td>
       <td><a href="/jobs/{{ j.id }}">открыть</a> · <a href="/?job={{ j.id }}">панель</a></td>
@@ -24,6 +25,10 @@
     <div><label for="rf">ID от</label><input id="rf" name="range_from" type="number" min="0" required value="0"></div>
     <div><label for="rt">ID до <span class="muted">(пусто — без конца)</span></label><input id="rt" name="range_to" type="number" min="0"></div>
     <div><label for="rr">Запросов в секунду (всего)</label><input id="rr" name="rate" type="number" step="0.1" min="0.1" value="5"></div>
+    <div><label for="ru">Сайт</label><select id="ru" name="url">
+      <option value="">kinescope.io (настоящий)</option>
+      <option value="http://mock:9000/{id}">тестовый сайт (mock, для показа)</option>
+    </select></div>
   </div>
   <h3>На каких серверах</h3>
   {% if registry %}
@@ -33,7 +38,7 @@
     {% for w in registry %}
       <tr><td><input type="checkbox" name="srv::{{ w.name }}" id="sv{{ loop.index }}"{% if w.status == 'online' %} checked{% endif %} aria-label="использовать {{ w.name }}"></td>
         <td><label class="inl" for="sv{{ loop.index }}">{{ w.name }}</label></td>
-        <td><span class="badge {{ w.status }}">{{ w.status }}</span></td>
+        <td><span class="badge {{ w.status }}" title="код: {{ w.status }}">{{ w.status | ru }}</span></td>
         <td>{{ w.addr or w.host }}</td>
         <td><input class="narrow" name="thr::{{ w.name }}" type="number" min="1" max="4096" placeholder="{{ w.threads or 8 }}" aria-label="потоки {{ w.name }}"></td></tr>
     {% endfor %}
@@ -49,7 +54,6 @@
       <div><label for="ro">Тайм-аут запроса, с</label><input id="ro" name="timeout" type="number" min="1" step="0.5" placeholder="20"></div>
       <div><label for="rs">Остановить после N пропусков подряд</label><input id="rs" name="stop_missing" type="number" min="1" placeholder="выключено"></div>
     </div>
-    <label for="ru">Шаблон адреса (пусто — стандартный)</label><input id="ru" name="url" placeholder="https://kinescope.io/{id}" class="wide-in">
   </details>
   <div class="row"><button class="primary" type="submit"{% if not registry %} disabled{% endif %}>Создать задание</button></div>
 </form>

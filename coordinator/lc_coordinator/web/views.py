@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, select
@@ -21,6 +21,7 @@ from lc_coordinator.security import (
     CSRF_HEADER, SESSION_COOKIE, CurrentUser, Role, current_user_optional, user_role, verify_password,
 )
 from lc_coordinator.services import jobs as svc
+from lc_coordinator.services import library as libsvc
 from lc_coordinator.services import viewmodels as vm
 from lc_coordinator.services.audit import audit
 
@@ -73,7 +74,10 @@ def dt_h(v: Any) -> str:
     return "—" if not v else v.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
-for _n, _f in dict(bytes_h=bytes_h, rate_h=rate_h, dur_h=dur_h, ago_h=ago_h, num_h=num_h, dt_h=dt_h).items():
+from lc_coordinator.web.labels import reason, ru  # noqa: E402
+
+for _n, _f in dict(bytes_h=bytes_h, rate_h=rate_h, dur_h=dur_h, ago_h=ago_h, num_h=num_h, dt_h=dt_h, ru=ru,
+                   reason=reason).items():
     templates.env.filters[_n] = _f
 
 
@@ -503,10 +507,107 @@ def ui_action(job_id: int, action: str, request: Request, user: CurrentUser = De
             return _ok(f"Возвращено в обработку: {n}", reload=True)
         job = getattr(svc, action)(s, job_id, user, _ip(request))
         s.commit()
-        return _ok(f"Состояние: {job.state}", reload=True)
+        return _ok(f"Состояние: {ru(job.state)} ({job.state})", reload=True)
     except svc.JobError as e:
         s.rollback()
         return _err(str(e), e.status)
+
+
+# ----------------------------------------------------------------- библиотека (скачанные файлы)
+
+LIB_PER_PAGE = 50
+
+
+@router.get("/library", response_class=HTMLResponse)
+def library_page(request: Request, q: str | None = None, worker: str | None = None, job: str | None = None,
+                 page_no: int = Query(1, ge=1), user: CurrentUser = Depends(web_user), s: Session = Depends(get_session)):
+    rows, total, size = libsvc.list_library(s, q=q or None, worker=worker or None, job_id=opt_int(job, "job"),
+                                            limit=LIB_PER_PAGE, offset=(page_no - 1) * LIB_PER_PAGE)
+    workers = [w.name for w in s.scalars(select(m.Worker).order_by(m.Worker.name))]
+    qs = "&".join(f"{k}={v}" for k, v in dict(q=q, worker=worker, job=job).items() if v not in (None, ""))
+    return render(request, "library.html", user, rows=rows, total=total, size=size, page_no=page_no, per=LIB_PER_PAGE,
+                  workers=workers, jobs=jobs_list(s), qs=qs, f=dict(q=q or "", worker=worker or "", job=job or ""),
+                  page="library")
+
+
+def _lib_error(e: svc.JobError) -> JSONResponse:
+    return JSONResponse({"ok": False, "message": str(e)}, status_code=e.status)
+
+
+@router.get("/library/file/{file_id}/info")
+async def library_info(file_id: int, request: Request, user: CurrentUser = Depends(web_user),
+                       s: Session = Depends(get_session)):
+    """Данные для плеера: есть ли файл на сервере, размер, отдельная звуковая дорожка."""
+    try:
+        f, w, ext_id = libsvc.get_file(s, file_id)
+        folder, path = libsvc.safe_paths(f, w, ext_id)
+        s.expunge_all()
+        s.rollback()                       # не держим соединение с БД, пока файл отдаётся браузеру
+        info = await libsvc.file_info(request.app.state.ssh_connector, w, path)
+    except svc.JobError as e:
+        return _lib_error(e)
+    ext = path.suffix.lstrip(".").lower()
+    return {"ok": True, "id": ext_id, "name": path.name, "size": info["size"], "audio": info["audio"] is not None,
+            "playable": ext in libsvc.PLAYABLE, "mime": libsvc.PLAYABLE.get(ext, "application/octet-stream")}
+
+
+@router.get("/library/file/{file_id}/media")
+async def library_media(file_id: int, request: Request, track: str = "video", dl: int = 0,
+                        user: CurrentUser = Depends(web_user), s: Session = Depends(get_session)):
+    """Потоковая отдача файла с рабочего сервера (HTTP Range: перемотка работает). track=audio — отдельная звуковая дорожка."""
+    if track not in ("video", "audio"):
+        return JSONResponse({"ok": False, "message": "track: video или audio"}, status_code=422)
+    try:
+        f, w, ext_id = libsvc.get_file(s, file_id)
+        _, path = libsvc.safe_paths(f, w, ext_id)
+        s.expunge_all()
+        s.rollback()                       # не держим соединение с БД, пока файл отдаётся браузеру
+        if track == "audio":
+            path = libsvc.audio_sibling(path)
+        rf = await libsvc.RemoteFile.open(request.app.state.ssh_connector, w, path)
+    except svc.JobError as e:
+        return _lib_error(e)
+    ext = path.suffix.lstrip(".").lower()
+    try:
+        rng = libsvc.parse_range(request.headers.get("range"), rf.size)
+    except ValueError:
+        await rf.close()
+        return JSONResponse({"ok": False, "message": "недопустимый диапазон"}, status_code=416,
+                            headers={"Content-Range": f"bytes */{rf.size}"})
+    start, end = rng if rng else (0, rf.size - 1)
+    headers = {"Accept-Ranges": "bytes", "Content-Length": str(max(0, end - start + 1)), "Cache-Control": "private, no-store",
+               "X-Content-Type-Options": "nosniff"}
+    if rng:
+        headers["Content-Range"] = f"bytes {start}-{end}/{rf.size}"
+    if dl:
+        headers["Content-Disposition"] = f'attachment; filename="{ext_id}-{track}.{ext or "bin"}"'
+
+    async def body():
+        try:
+            async for chunk in rf.iter_range(start, end):
+                yield chunk
+        finally:
+            await rf.close()
+
+    if rf.size == 0:
+        await rf.close()
+        return StreamingResponse(iter(()), status_code=200, headers=headers, media_type=libsvc.PLAYABLE.get(ext, "application/octet-stream"))
+    return StreamingResponse(body(), status_code=206 if rng else 200, headers=headers,
+                             media_type=libsvc.PLAYABLE.get(ext, "application/octet-stream"))
+
+
+@router.post("/ui/library/{file_id}/delete")
+async def library_delete(file_id: int, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
+                         s: Session = Depends(get_session)):
+    """Удалить файлы материала с рабочего сервера и скрыть их в библиотеке (только администратор)."""
+    try:
+        f, w, ext_id = libsvc.get_file(s, file_id)
+        r = await libsvc.delete_file(s, request.app.state.ssh_connector, f, w, ext_id, user, _ip(request))
+        s.commit()
+    except svc.JobError as e:
+        s.rollback()
+        return _err(str(e), e.status)
+    return _ok(f"ID {r['item']}: файлы удалены с сервера {r['server']}", reload=True)
 
 
 # ----------------------------------------------------------------- результаты, журналы, аудит

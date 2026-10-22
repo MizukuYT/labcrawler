@@ -246,6 +246,7 @@ class FileRec(Base):
     replica_etag: Mapped[str | None] = mapped_column(String(80))
     replicated_at: Mapped[datetime | None] = ts()
     replica_error: Mapped[str | None] = mapped_column(String(128))
+    deleted_at: Mapped[datetime | None] = ts()                       # удалён пользователем из библиотеки (файлов на сервере уже нет)
     __table_args__ = (
         UniqueConstraint("download_id", "storage_path", name="uq_files_download_path"),
         Index("ix_files_checksum", "checksum", "size"),

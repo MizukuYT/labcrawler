@@ -1,11 +1,30 @@
 {% set j = d.job %}{% set st = d.stats %}{% set sp = d.speed %}
 <div class="row">
   <strong>#{{ j.id }} {{ j.name }}</strong>
-  <span class="badge {{ j.state }}">{{ j.state }}</span>
+  <span class="badge {{ j.state }}" title="код: {{ j.state }}">{{ j.state | ru }}</span>
   <span class="muted">попытка {{ j.attempt_no }}</span>
   <span class="mono" data-range>диапазон: [{{ j.range['from'] }}, {% if j.range['to'] is none %}∞){% else %}{{ j.range['to'] }}]{% endif %}</span>
   {% if j.stop_reason %}<span class="muted">причина завершения: {{ j.stop_reason }}</span>{% endif %}
 </div>
+{% set s = j.state %}
+{% if user.role >= Role.operator %}
+<div class="row" data-controls>
+  {% if s == 'created' %}<button class="primary" data-post="/ui/jobs/{{ j.id }}/start">▶ Запустить</button>{% endif %}
+  {% if s == 'running' %}<button data-post="/ui/jobs/{{ j.id }}/pause" title="Новые блоки не выдаются, начатое дорабатывается">⏸ Пауза</button>{% endif %}
+  {% if s in ('paused', 'stopped') %}<button class="primary" data-post="/ui/jobs/{{ j.id }}/resume">▶ Продолжить</button>{% endif %}
+  {% if s in ('running', 'pausing', 'paused') %}<button class="danger" data-post="/ui/jobs/{{ j.id }}/stop" data-confirm="Остановить задание сразу? Текущие операции отменятся, место в диапазоне сохранится — потом можно продолжить.">■ Остановить</button>{% endif %}
+</div>
+{% endif %}
+<p class="hint">
+{%- if s == 'created' %}Задание создано, но ещё не запущено — нажмите «Запустить».
+{%- elif s in ('running', 'validating') and d.active_servers == 0 %}Задание запущено, но ни один сервер не на связи — загляните на страницу «Серверы».
+{%- elif s == 'running' %}Идёт работа: серверы берут небольшие блоки ID, проверяют их и скачивают найденное.
+{%- elif s in ('pausing', 'stopping') %}Серверы дорабатывают начатое…
+{%- elif s == 'paused' %}Пауза: новые блоки не выдаются. «Продолжить» — работа пойдёт с того же места.
+{%- elif s == 'stopped' %}Остановлено. «Продолжить» — работа пойдёт с того же места (контрольные точки сохранены).
+{%- elif s == 'completed' %}Задание завершено. Найденное и скачанное — на странице «Результаты».
+{%- elif s == 'failed' %}Задание завершилось с ошибкой — подробности в «Журнале».
+{%- endif %}</p>
 
 <div class="card">
   <div class="k">Глобальный прогресс</div>
@@ -41,12 +60,12 @@
 
 {% if d.alerts %}
 <h2>Предупреждения</h2>
-{% for a in d.alerts %}<div class="alert"><strong>{{ a.code }}</strong>: {{ a.message }} <span class="muted">· {{ a.ts | dt_h }}</span></div>{% endfor %}
+{% for a in d.alerts %}<div class="alert"><strong title="код: {{ a.code }}">{{ a.code | ru }}</strong>: {{ a.message }} <span class="muted">· {{ a.ts | dt_h }}</span></div>{% endfor %}
 {% endif %}
 
-<h2>Статусы идентификаторов</h2>
+<h2>Статусы идентификаторов <span class="muted small">(что получилось с каждым проверенным ID)</span></h2>
 <div class="row">
-  {% for k, v in st.by_status.items() | sort %}<span class="badge {{ k }}">{{ k }}: {{ v | num_h }}</span>{% else %}<span class="muted">пока нет данных</span>{% endfor %}
+  {% for k, v in st.by_status.items() | sort %}<span class="badge {{ k }}" title="код: {{ k }}">{{ k | ru("item") }}: {{ v | num_h }}</span>{% else %}<span class="muted">пока нет данных</span>{% endfor %}
 </div>
 
 <h2>Серверы</h2>
@@ -57,7 +76,7 @@
     <tr>
       <td><a href="/workers/{{ w.id }}">{{ w.name }}</a></td>
       <td class="mono">{{ w.addr or w.host }}{% if w.hostname and w.hostname != w.name %} <span class="muted">{{ w.hostname }}</span>{% endif %}</td>
-      <td><span class="badge {{ w.status }}">{{ w.status }}</span></td>
+      <td><span class="badge {{ w.status }}" title="код: {{ w.status }}">{{ w.status | ru }}</span></td>
       <td class="num">{{ w.active_checks }} / {{ w.threads or '—' }}</td>
       <td class="mono">{% for c in w.chunks %}{{ c.start }}–{{ c.end }}{% if not loop.last %}, {% endif %}{% else %}—{% endfor %}</td>
       <td class="num">{{ w.ids_per_s | num_h(1) }}</td>

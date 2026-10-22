@@ -1,8 +1,8 @@
 <article class="card" data-worker="{{ w.name }}">
   <div class="row">
     <strong><a href="/workers/{{ w.id }}">{{ w.name }}</a></strong>
-    <span class="badge {{ w.status }}">{{ w.status }}</span>
-    {% if w.lease_denied %}<span class="badge retry_wait" title="выдача блоков приостановлена">{{ w.lease_denied }}</span>{% endif %}
+    <span class="badge {{ w.status }}" title="код: {{ w.status }}">{{ w.status | ru }}</span>
+    {% if w.lease_denied %}<span class="badge retry_wait" title="выдача новых блоков приостановлена (код: {{ w.lease_denied }})">блоки не выдаются: {{ w.lease_denied | ru }}</span>{% endif %}
     {% if user.role >= Role.administrator and w.status != 'online' %}<button class="primary" data-post="/ui/workers/{{ w.id }}/deploy" data-busy="Устанавливаю…" title="Подключиться по SSH, установить и запустить агента">Подключить агента</button>{% endif %}
   </div>
   <dl class="kv">

@@ -32,7 +32,7 @@
   <tbody>
   {% for w in ins.workers %}
     <tr><td>{{ w.name }}{% if w.standby %} <span class="badge">резерв</span>{% endif %}</td>
-      <td><span class="badge {{ w.status }}">{{ w.status }}</span>{% if not w.enabled %} <span class="muted">отключён</span>{% endif %}</td>
+      <td><span class="badge {{ w.status }}" title="код: {{ w.status }}">{{ w.status | ru }}</span>{% if not w.enabled %} <span class="muted">отключён</span>{% endif %}</td>
       <td class="num">{{ w.rate_ids_s | num_h(1) }}</td><td class="num">{{ w.next_chunk_size }}</td>
       <td class="num">{{ w.check_queue if w.check_queue is not none else "—" }}</td><td class="num">{{ w.check_threads or "—" }}</td>
       <td class="num">{{ w.download_queue if w.download_queue is not none else "—" }}</td><td class="num">{{ w.download_threads or "—" }}</td>

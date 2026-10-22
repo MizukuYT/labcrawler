@@ -132,6 +132,29 @@ def cmd_create_job(a) -> int:
     return 0
 
 
+TEAM_ADMINS = ("sasha", "egor", "stefan")      # Саша, Егор, Стефан: три равноправных администратора
+
+
+def _ensure_team_admins(s: Session, out: Path) -> None:
+    """Добавляет недостающих администраторов команды (идемпотентно); пароли дописываются в demo-users.txt."""
+    fixed = os.environ.get("LC_DEMO_PASSWORD")
+    lines = []
+    for name in TEAM_ADMINS:
+        if s.scalar(select(m.User.id).where(m.User.username == name)) is None:
+            pw = fixed or pysecrets.token_urlsafe(12)
+            create_user(s, name, pw, Role.administrator)
+            lines.append(f"{name}: {pw}")
+    if lines:
+        f = out / "demo-users.txt"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with f.open("a", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+        try:
+            os.chmod(f, 0o600)
+        except OSError:
+            pass
+
+
 def cmd_bootstrap_demo(a) -> int:
     """Пользователи трёх ролей + задание с N серверами; токены регистрации и пароли — в файлы.
 
@@ -152,8 +175,14 @@ def cmd_bootstrap_demo(a) -> int:
                 create_user(s, r.name, pw, r)
                 creds.append(f"{r.name}: {pw}")
             _write_secret(out / "demo-users.txt", "\n".join(creds) + "\n")
+        _ensure_team_admins(s, out)
         if a.agents == 0:            # стенд только с настоящими серверами: пользователи есть, задания и контейнерных серверов нет
             print(f"пользователи созданы, пароли записаны в {out}; задание не создаётся (--agents 0)")
+            s.commit()
+            return 0
+        if s.scalar(select(m.Job.id).where(m.Job.name == "demo").limit(1)) is not None:
+            # повторный запуск стенда (start.bat каждый день): пробное задание уже есть, второе не создаём
+            print("пробное задание demo уже существует — пропуск")
             s.commit()
             return 0
         servers = "".join(

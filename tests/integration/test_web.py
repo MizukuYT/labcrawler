@@ -309,3 +309,43 @@ def test_api_post_workers_registers_server(lc_app):
     assert r.status_code == 201 and r.json()["name"] == "api1" and r.json()["enrollment_token"]
     again = ca.post("/api/workers", json=body, headers={"X-CSRF-Token": csrf_of(ca)})
     assert again.status_code == 201 and again.json()["name"] == "api1"            # повторное добавление не создаёт дубль
+
+
+# ------------------------------------------------------------ понятный интерфейс для показа
+
+def test_statuses_are_shown_in_russian_with_spec_code_in_tooltip(lc_app, engine):
+    jid, _ = seed_dashboard(engine)
+    c, _ = login_form(lc_app, "viewer")
+    html = c.get(f"/ui/f/dashboard?job={jid}").text
+    assert ">работает<" in html and 'title="код: running"' in html                     # состояние задания
+    assert ">на связи<" in html and 'title="код: online"' in html                      # состояние сервера
+    assert "data-controls" not in html                                                  # наблюдателю кнопки не показываются
+    workers = c.get("/ui/f/workers").text
+    assert ">на связи<" in workers
+
+
+def test_dashboard_has_controls_and_next_step_hint_for_operator(lc_app, engine):
+    jid, _ = seed_dashboard(engine)
+    co, _ = login_form(lc_app, "operator")
+    html = co.get(f"/ui/f/dashboard?job={jid}").text
+    assert f'data-post="/ui/jobs/{jid}/pause"' in html and f'data-post="/ui/jobs/{jid}/stop"' in html
+    assert f'data-post="/ui/jobs/{jid}/start"' not in html                             # уже запущено
+    assert 'class="hint"' in html
+    r = co.post(f"/ui/jobs/{jid}/pause", headers={"X-CSRF-Token": csrf_of(co)})
+    assert r.status_code == 200 and "pausing" in r.json()["message"] and "ставится на паузу" in r.json()["message"]
+    html = co.get(f"/ui/f/dashboard?job={jid}").text
+    assert "Серверы дорабатывают начатое" in html and f'data-post="/ui/jobs/{jid}/stop"' in html   # мягкая пауза: ждём агентов
+    assert f'data-post="/ui/jobs/{jid}/pause"' not in html
+
+
+def test_menu_keeps_log_and_audit_visible_and_results_have_quick_filters(lc_app, engine):
+    jid, _ = seed_dashboard(engine)
+    ca, _ = login_form(lc_app, "administrator")
+    cv, _ = login_form(lc_app, "viewer")
+    nav = ca.get("/").text
+    assert '<a href="/logs"' in nav and '<a href="/audit"' in nav and 'href="/system"' in nav
+    assert '<a href="/audit"' not in cv.get("/").text                                   # аудит — только администратору
+    items = cv.get(f"/items?job={jid}").text
+    assert f"/items?job={jid}&status=completed" in items and "скачанные" in items
+    for path in ("/", "/workers", "/jobs", "/items", "/logs", "/audit"):
+        assert 'class="lead"' in ca.get(path).text, path                                # пояснение под заголовком

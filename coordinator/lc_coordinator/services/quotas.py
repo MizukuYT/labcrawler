@@ -60,7 +60,7 @@ def usage(s: Session, user_id: int) -> dict:
     used = s.scalar(
         select(func.coalesce(func.sum(m.FileRec.size), 0)).select_from(m.FileRec)
         .join(m.Download, m.Download.id == m.FileRec.download_id).join(m.Item, m.Item.id == m.Download.item_id)
-        .join(m.Job, m.Job.id == m.Item.job_id).where(*base, m.FileRec.dedup_of.is_(None))) or 0
+        .join(m.Job, m.Job.id == m.Item.job_id).where(*base, m.FileRec.dedup_of.is_(None), m.FileRec.deleted_at.is_(None))) or 0
     return {"active_jobs": active, "running_jobs": running, "total_bytes": int(used)}
 
 

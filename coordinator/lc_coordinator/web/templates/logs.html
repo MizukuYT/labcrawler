@@ -2,6 +2,7 @@
 {% block title %}Журнал · LabCrawler{% endblock %}
 {% block content %}
 <h1>Журнал событий</h1>
+<p class="lead">Всё, что происходило: выдача и возврат блоков, ошибки, предупреждения, действия агентов. Ищите по заданию, серверу, ID, уровню, коду и времени.</p>
 <form method="get" action="/logs" class="inline card">
   <div><label for="lj">Задание</label>
     <select id="lj" name="job"><option value="">все</option>{% for j in jobs %}<option value="{{ j.id }}" {% if f.job == j.id %}selected{% endif %}>#{{ j.id }} {{ j.name }}</option>{% endfor %}</select></div>
@@ -9,7 +10,7 @@
     <select id="lw" name="worker"><option value="">все</option>{% for id, name in workers %}<option value="{{ id }}" {% if f.worker == id|string %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></div>
   <div><label for="li">ID материала</label><input id="li" name="item" type="number" min="0" value="{{ f.item if f.item is not none else '' }}"></div>
   <div><label for="ll">Уровень</label>
-    <select id="ll" name="level"><option value="">любой</option>{% for l in ('DEBUG','INFO','WARNING','ERROR','ALERT') %}<option {% if f.level == l %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></div>
+    <select id="ll" name="level"><option value="">любой</option>{% for l in ('DEBUG','INFO','WARNING','ERROR','ALERT') %}<option value="{{ l }}" {% if f.level == l %}selected{% endif %}>{{ l | ru }}</option>{% endfor %}</select></div>
   <div><label for="ls">Статус/код</label><input id="ls" name="status" value="{{ f.status }}" placeholder="parse_error"></div>
   <div><label for="lq">Текст</label><input id="lq" name="q" value="{{ f.q }}"></div>
   <div><label for="lsn">С (UTC)</label><input id="lsn" name="since" type="datetime-local" value="{{ f.since[:16] }}"></div>
@@ -20,7 +21,7 @@
   <thead><tr><th>Время</th><th>Уровень</th><th>Компонент</th><th>Задание</th><th>Сервер</th><th>Блок</th><th>ID</th><th>Операция</th><th>Результат</th><th>Код</th><th>Сообщение</th></tr></thead>
   <tbody>
   {% for e in rows %}
-    <tr><td>{{ e.ts | dt_h }}</td><td><span class="badge {{ e.level }}">{{ e.level }}</span></td><td>{{ e.component }}</td>
+    <tr><td>{{ e.ts | dt_h }}</td><td><span class="badge {{ e.level }}" title="код: {{ e.level }}">{{ e.level | ru }}</span></td><td>{{ e.component }}</td>
       <td>{{ e.job_id or '' }}</td><td>{{ names.get(e.worker_id, '') if e.worker_id else '' }}</td><td>{{ e.chunk_id or '' }}</td>
       <td>{{ e.item_id if e.item_id is not none else '' }}</td><td class="mono">{{ e.op or '' }}</td><td>{{ e.result or '' }}</td>
       <td class="mono">{{ e.error_code or '' }}</td><td>{{ e.message }}</td></tr>

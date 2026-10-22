@@ -2,6 +2,7 @@
 {% block title %}Серверы · LabCrawler{% endblock %}
 {% block content %}
 <h1>Серверы</h1>
+<p class="lead">Рабочие серверы с агентами. «На связи» — агент работает и берёт блоки; «нет связи» — сервер выключен или агент остановлен. Нажмите на имя — подробности и графики.</p>
 {% if user.role >= Role.administrator %}
 <details class="card add" id="addsrv">
   <summary>＋ Добавить сервер</summary>

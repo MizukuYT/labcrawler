@@ -2,7 +2,7 @@
 {% block title %}Задание #{{ j.id }} · LabCrawler{% endblock %}
 {% block content %}
 {% set can = user.role >= Role.operator %}
-<h1>Задание #{{ j.id }} · {{ j.name }} <span class="badge {{ j.state }}">{{ j.state }}</span></h1>
+<h1>Задание #{{ j.id }} · {{ j.name }} <span class="badge {{ j.state }}" title="код: {{ j.state }}">{{ j.state | ru }}</span></h1>
 <p><a href="/jobs">← все задания</a> · <a href="/?job={{ j.id }}">панель</a> · <a href="/items?job={{ j.id }}">результаты</a> · <a href="/logs?job={{ j.id }}">журнал</a></p>
 
 <dl class="kv">
@@ -16,6 +16,7 @@
 
 {% if can %}
 <h2>Управление</h2>
+<p class="lead">Мягкая пауза — новые блоки не выдаются, начатое дорабатывается. Остановить — сразу, место в диапазоне сохраняется. Возобновить — продолжить с того же места.</p>
 <div class="row" data-controls>
   {% set s = j.state %}
   <button class="primary" data-post="/ui/jobs/{{ j.id }}/start" {% if s != 'created' %}disabled{% endif %}>Запустить</button>
@@ -60,7 +61,7 @@
   <tbody>
   {% for l, w in links %}
     <tr><td><a href="/workers/{{ w.id }}">{{ w.name }}</a> <span class="muted">{{ w.host }}</span></td>
-      <td><span class="badge {{ w.status }}">{{ w.status }}</span></td>
+      <td><span class="badge {{ w.status }}" title="код: {{ w.status }}">{{ w.status | ru }}</span></td>
       <td>{{ 'включён' if l.enabled else 'отключён' }}{% if l.standby %} <span class="badge">резерв</span>{% endif %}</td><td class="num">{{ l.threads or '—' }}</td>
       <td>{% if can %}<button data-post="/ui/jobs/{{ j.id }}/servers/{{ w.name }}/enabled" data-body='{"enabled": {{ 'false' if l.enabled else 'true' }}}'>{{ 'Отключить' if l.enabled else 'Включить' }}</button>{% endif %}</td></tr>
   {% else %}<tr><td colspan="5" class="muted">серверы не добавлены</td></tr>{% endfor %}

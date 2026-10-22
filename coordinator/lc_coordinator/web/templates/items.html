@@ -2,11 +2,12 @@
 {% block title %}Результаты · LabCrawler{% endblock %}
 {% block content %}
 <h1>Результаты</h1>
+<p class="lead">Каждый проверенный ID и что с ним стало: найден ли материал, скачан ли файл, где он лежит. Можно отфильтровать и выгрузить в CSV/JSON.</p>
 <form method="get" action="/items" class="inline card">
   <div><label for="fj">Задание</label>
     <select id="fj" name="job">{% for j in jobs %}<option value="{{ j.id }}" {% if job and j.id == job.id %}selected{% endif %}>#{{ j.id }} {{ j.name }}</option>{% endfor %}</select></div>
   <div><label for="fs">Статусы (через запятую)</label>
-    <input id="fs" name="status" list="stl" value="{{ f.status }}" placeholder="completed,failed"><datalist id="stl">{% for s in statuses %}<option value="{{ s }}">{% endfor %}</datalist></div>
+    <input id="fs" name="status" list="stl" value="{{ f.status }}" placeholder="completed,failed"><datalist id="stl">{% for s in statuses %}<option value="{{ s }}">{{ s | ru("item") }}</option>{% endfor %}</datalist></div>
   <div><label for="fw">Сервер</label>
     <select id="fw" name="worker"><option value="">все</option>{% for w in workers %}<option value="{{ w }}" {% if f.worker == w %}selected{% endif %}>{{ w }}</option>{% endfor %}</select></div>
   <div><label for="ff">ID от</label><input id="ff" name="from_id" type="number" min="0" value="{{ f.from_id if f.from_id is not none else '' }}"></div>
@@ -14,6 +15,17 @@
   <div><label for="fq">Название содержит</label><input id="fq" name="q" value="{{ f.q }}"></div>
   <div><button class="primary" type="submit">Применить</button></div>
 </form>
+{% if job %}
+<div class="row chips">
+  <span class="muted">Быстро:</span>
+  <a href="/items?job={{ job.id }}" {% if not f.status %}class="on"{% endif %}>все</a>
+  <a href="/items?job={{ job.id }}&status=completed" {% if f.status == 'completed' %}class="on"{% endif %}>скачанные</a>
+  <a href="/items?job={{ job.id }}&status=found,download_queued,downloading" {% if f.status == 'found,download_queued,downloading' %}class="on"{% endif %}>найдены, качаются</a>
+  <a href="/items?job={{ job.id }}&status=forbidden,skipped" {% if f.status == 'forbidden,skipped' %}class="on"{% endif %}>запрещены / пропущены</a>
+  <a href="/items?job={{ job.id }}&status=failed,retry_wait,rate_limited" {% if f.status == 'failed,retry_wait,rate_limited' %}class="on"{% endif %}>ошибки</a>
+  <a href="/items?job={{ job.id }}&status=not_found" {% if f.status == 'not_found' %}class="on"{% endif %}>нет материала</a>
+</div>
+{% endif %}
 {% if err %}<p class="alert">{{ err }}</p>{% endif %}
 {% if job %}
 <div class="row">
@@ -26,8 +38,8 @@
   <thead><tr><th class="num">ID</th><th>Статус</th><th>Причина</th><th class="num">HTTP</th><th>Название</th><th class="num">Размер</th><th>Сервер</th><th>Дубликат</th><th>Реплика</th><th>Путь</th></tr></thead>
   <tbody>
   {% for r in rows %}
-    <tr><td class="num">{{ r.id }}</td><td><span class="badge {{ r.status }}">{{ r.status }}</span></td>
-      <td class="mono">{{ r.reason_code or '' }}</td><td class="num">{{ r.http_status or '' }}</td>
+    <tr><td class="num">{{ r.id }}</td><td><span class="badge {{ r.status }}" title="код: {{ r.status }}">{{ r.status | ru("item") }}</span></td>
+      <td title="{{ r.reason_code or '' }}">{{ r.reason_code | reason }}</td><td class="num">{{ r.http_status or '' }}</td>
       <td>{{ r.title or '' }}</td><td class="num">{{ r.size | bytes_h if r.size is not none else '' }}</td>
       <td>{{ r.worker or '' }}</td><td>{% if r.dedup_of_item is not none %}ID {{ r.dedup_of_item }}{% endif %}</td><td class="mono">{{ r.replica_uri or '' }}</td><td class="mono">{{ r.local_path or '' }}</td></tr>
   {% else %}<tr><td colspan="10" class="muted">ничего не найдено</td></tr>{% endfor %}

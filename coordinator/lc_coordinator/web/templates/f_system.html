@@ -29,7 +29,7 @@
   <thead><tr><th>Сервер</th><th>Состояние</th><th>Сборка агента</th><th>Актуальна</th><th>Ход обновления</th></tr></thead>
   <tbody>
   {% for w in rollout.workers %}
-    <tr><td>{{ w.name }}</td><td><span class="badge {{ w.status }}">{{ w.status }}</span></td><td class="mono">{{ w.build_id or "—" }}</td>
+    <tr><td>{{ w.name }}</td><td><span class="badge {{ w.status }}" title="код: {{ w.status }}">{{ w.status | ru }}</span></td><td class="mono">{{ w.build_id or "—" }}</td>
       <td>{% if w.up_to_date %}<span class="badge ok">да</span>{% else %}<span class="badge retry_wait">нет</span>{% endif %}</td>
       <td class="mono">{{ w.update_state or "" }}</td></tr>
   {% else %}<tr><td colspan="5" class="muted">серверов нет</td></tr>{% endfor %}

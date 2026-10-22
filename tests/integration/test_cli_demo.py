@@ -7,6 +7,9 @@ from sqlalchemy.orm import Session
 from lc_coordinator import cli, db, models as m
 from lc_coordinator.config import JobConfig
 
+BASE_USERS = {"viewer", "operator", "administrator"}
+TEAM = {"sasha", "egor", "stefan"}
+
 
 def run(pg_url, tmp_path, profile):
     db.init_db(pg_url)
@@ -22,10 +25,10 @@ def test_basic_profile_creates_three_servers_and_users(engine, pg_url, tmp_path)
         cfg = JobConfig.model_validate(job.config)
         assert [x.name for x in cfg.servers] == ["agent-1", "agent-2", "agent-3"] and not any(x.standby for x in cfg.servers)
         assert cfg.job.replication.enabled is False and cfg.job.autoscale.enabled is False
-        assert {u.username for u in s.query(m.User)} == {"viewer", "operator", "administrator"}
+        assert {u.username for u in s.query(m.User)} == BASE_USERS | TEAM
     assert sorted(p.name for p in (tmp_path / "enroll").iterdir()) == ["agent-1.token", "agent-2.token", "agent-3.token"]
     users = (tmp_path / "demo-users.txt").read_text(encoding="utf-8")
-    assert users.count(":") == 3
+    assert users.count(":") == 6
 
 
 def test_advanced_profile_enables_every_extension(engine, pg_url, tmp_path):
@@ -64,5 +67,42 @@ def test_zero_agents_profile_creates_only_users_for_real_servers(engine, pg_url,
     assert cli.cmd_bootstrap_demo(args) == 0
     with Session(engine) as s:
         assert s.query(m.Job).count() == 0 and s.query(m.Worker).count() == 0
-        assert {u.username for u in s.query(m.User)} == {"viewer", "operator", "administrator"}
-    assert (tmp_path / "demo-users.txt").read_text(encoding="utf-8").count(":") == 3
+        assert {u.username for u in s.query(m.User)} == BASE_USERS | TEAM
+    assert (tmp_path / "demo-users.txt").read_text(encoding="utf-8").count(":") == 6
+
+
+def test_restarting_the_stand_does_not_duplicate_the_demo_job(engine, pg_url, tmp_path):
+    """start.bat запускает bootstrap при каждом включении стенда: пробное задание создаётся один раз."""
+    run(pg_url, tmp_path, "basic")
+    run(pg_url, tmp_path, "basic")
+    with Session(engine) as s:
+        assert s.query(m.Job).filter_by(name="demo").count() == 1 and s.query(m.Worker).count() == 3
+
+
+def test_three_team_admins_have_equal_administrator_rights(engine, pg_url, tmp_path, monkeypatch):
+    """Саша, Егор и Стефан — администраторы с одинаковыми правами; повторный запуск стенда ничего не дублирует."""
+    from lc_coordinator.security import Role, user_role
+
+    monkeypatch.setenv("LC_DEMO_PASSWORD", "CommonPass2026")
+    run(pg_url, tmp_path, "basic")
+    run(pg_url, tmp_path, "basic")
+    with Session(engine) as s:
+        users = {u.username: u for u in s.query(m.User)}
+        assert TEAM <= set(users) and s.query(m.User).count() == 6
+        assert {user_role(s, users[n].id) for n in TEAM} == {Role.administrator}
+        assert user_role(s, users["administrator"].id) == Role.administrator
+    text = (tmp_path / "demo-users.txt").read_text(encoding="utf-8")
+    assert all(f"{n}: CommonPass2026" in text for n in TEAM) and text.count("sasha:") == 1
+
+
+def test_team_admins_are_added_to_an_existing_stand(engine, pg_url, tmp_path):
+    """Стенд, созданный до появления команды, получает администраторов при следующем запуске."""
+    from lc_coordinator.security import Role, create_user
+
+    db.init_db(pg_url)
+    with Session(engine) as s:
+        create_user(s, "administrator", "x" * 12, Role.administrator)
+        s.commit()
+    run(pg_url, tmp_path, "basic")
+    with Session(engine) as s:
+        assert {u.username for u in s.query(m.User)} >= TEAM | {"administrator"}

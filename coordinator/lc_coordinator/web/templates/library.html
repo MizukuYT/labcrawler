@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Библиотека · LabCrawler{% endblock %}
+{% block content %}
+<h1>Библиотека</h1>
+<p class="lead">Всё, что скачано: смотрите прямо здесь, скачивайте на этот компьютер или удаляйте. Файлы лежат на рабочих серверах — сайт достаёт их оттуда по SSH, поэтому сервер должен быть включён.</p>
+<form method="get" action="/library" class="inline card">
+  <div><label for="lq">Название или ID</label><input id="lq" name="q" value="{{ f.q }}" placeholder="например: 200673499"></div>
+  <div><label for="lw">Сервер</label>
+    <select id="lw" name="worker"><option value="">все</option>{% for w in workers %}<option value="{{ w }}" {% if f.worker == w %}selected{% endif %}>{{ w }}</option>{% endfor %}</select></div>
+  <div><label for="lj">Задание</label>
+    <select id="lj" name="job"><option value="">все</option>{% for j in jobs %}<option value="{{ j.id }}" {% if f.job == j.id|string %}selected{% endif %}>#{{ j.id }} {{ j.name }}</option>{% endfor %}</select></div>
+  <div><button class="primary" type="submit">Найти</button></div>
+</form>
+<div class="row">
+  <span>Файлов: <strong>{{ total | num_h }}</strong></span>
+  <span>Общий размер: <strong>{{ size | bytes_h }}</strong></span>
+</div>
+<div class="scroll"><table class="lib">
+  <thead><tr><th class="num">ID</th><th>Название</th><th class="num">Размер</th><th>Сервер</th><th>Скачано</th><th>Действия</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr data-file="{{ r.file_id }}">
+      <td class="num">{{ r.id }}</td>
+      <td>{{ r.title }}{% if r.duplicate_of %} <span class="badge" title="файл совпадает по SHA-256 с другим материалом">дубликат</span>{% endif %}
+        {% if r.replica %}<span class="badge ok" title="копия в объектном хранилище">копия в S3</span>{% endif %}</td>
+      <td class="num">{{ r.size | bytes_h if r.size is not none else '—' }}</td>
+      <td>{{ r.server or '—' }}</td>
+      <td>{{ r.downloaded_at | dt_h }}</td>
+      <td class="acts">
+        {% if r.playable %}<button class="primary" data-play="{{ r.file_id }}" data-title="{{ r.title }}">▶ Смотреть</button>
+        {% else %}<span class="muted" title="формат .{{ r.ext }} браузер не воспроизводит — скачайте и откройте в плеере">.{{ r.ext }}</span>{% endif %}
+        <a class="btn" href="/library/file/{{ r.file_id }}/media?dl=1" download>⬇ Скачать</a>
+        {% if user.role >= Role.administrator %}<button class="danger" data-post="/ui/library/{{ r.file_id }}/delete" data-busy="Удаляю…" data-confirm="Удалить «{{ r.title }}» (ID {{ r.id }}) с сервера {{ r.server }}? Файлы будут стёрты с диска сервера, вернуть их нельзя.">🗑 Удалить</button>{% endif %}
+      </td>
+    </tr>
+  {% else %}<tr><td colspan="6" class="muted">Пока ничего не скачано. Запустите задание на странице «Задания» — скачанные видео появятся здесь.</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+<div class="pager">
+  {% if page_no > 1 %}<a href="/library?page_no={{ page_no - 1 }}{% if qs %}&{{ qs }}{% endif %}">← назад</a>{% endif %}
+  <span class="muted">стр. {{ page_no }}</span>
+  {% if total > page_no * per %}<a href="/library?page_no={{ page_no + 1 }}{% if qs %}&{{ qs }}{% endif %}">вперёд →</a>{% endif %}
+</div>
+
+<dialog id="player" class="player" aria-label="Плеер">
+  <div class="player-head"><strong id="player-title">Видео</strong><button id="player-close" type="button" aria-label="Закрыть">✕ Закрыть</button></div>
+  <p id="player-msg" class="muted">Загрузка…</p>
+  <video id="player-video" controls playsinline preload="metadata" hidden></video>
+  <audio id="player-audio" preload="auto" hidden></audio>
+  <p id="player-note" class="muted small" hidden>Звук хранится отдельным файлом (на сервере не было ffmpeg для склейки) — плеер воспроизводит его синхронно с видео.</p>
+</dialog>
+{% endblock %}

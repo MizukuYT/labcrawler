@@ -100,6 +100,7 @@ erDiagram
         VARCHAR replica_etag
         DATETIME replicated_at
         VARCHAR replica_error
+        DATETIME deleted_at
     }
     items {
         BIGINT id PK
@@ -387,6 +388,7 @@ erDiagram
 | `replica_etag` | VARCHAR | да |  |
 | `replicated_at` | DATETIME | да |  |
 | `replica_error` | VARCHAR | да |  |
+| `deleted_at` | DATETIME | да |  |
 
 Ограничения и индексы: UNIQUE `uq_files_download_path` (download_id, storage_path); INDEX `ix_files_checksum` (checksum, size)
 

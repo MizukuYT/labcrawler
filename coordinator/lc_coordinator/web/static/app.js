@@ -114,6 +114,50 @@
     post(f.getAttribute("data-post"), body).then(handle).then(function () { if (btn) { btn.disabled = false; btn.textContent = label; } });
   });
 
+  /* Плеер библиотеки: видео и (если звук лежит отдельным файлом) синхронная звуковая дорожка */
+  var dlg = document.getElementById("player");
+  if (dlg) {
+    var pv = document.getElementById("player-video"), pa = document.getElementById("player-audio");
+    var pm = document.getElementById("player-msg"), pn = document.getElementById("player-note");
+    var withAudio = false;
+    var stop = function () {
+      pv.pause(); pa.pause();
+      pv.removeAttribute("src"); pa.removeAttribute("src"); pv.load(); pa.load();
+      pv.hidden = true; pn.hidden = true; withAudio = false;
+    };
+    var closeDlg = function () { stop(); if (dlg.open) dlg.close(); };
+    document.getElementById("player-close").addEventListener("click", closeDlg);
+    dlg.addEventListener("close", stop);
+    dlg.addEventListener("click", function (e) { if (e.target === dlg) closeDlg(); });
+    var sync = function () { if (withAudio && Math.abs(pa.currentTime - pv.currentTime) > 0.3) pa.currentTime = pv.currentTime; };
+    pv.addEventListener("play", function () { if (withAudio) { sync(); pa.play().catch(function () {}); } });
+    pv.addEventListener("pause", function () { if (withAudio) pa.pause(); });
+    pv.addEventListener("seeking", function () { if (withAudio) pa.currentTime = pv.currentTime; });
+    pv.addEventListener("timeupdate", sync);
+    pv.addEventListener("ratechange", function () { if (withAudio) pa.playbackRate = pv.playbackRate; });
+    pv.addEventListener("volumechange", function () { if (withAudio) { pa.volume = pv.volume; pa.muted = pv.muted; } });
+    document.addEventListener("click", function (e) {
+      var b = e.target.closest("[data-play]");
+      if (!b) return;
+      var id = b.getAttribute("data-play");
+      document.getElementById("player-title").textContent = b.getAttribute("data-title") || "Видео";
+      pm.textContent = "Подключаюсь к серверу…"; pm.hidden = false; stop();
+      if (!dlg.open) dlg.showModal();
+      fetch("/library/file/" + id + "/info", { credentials: "same-origin" }).then(function (r) {
+        if (r.status === 401) { location.href = "/login"; return null; }
+        return r.json().catch(function () { return { ok: false, message: "Ошибка " + r.status }; });
+      }).then(function (d) {
+        if (!d) return;
+        if (!d.ok) { pm.textContent = d.message || "Не удалось открыть файл"; return; }
+        if (!d.playable) { pm.textContent = "Этот формат браузер не воспроизводит — скачайте файл."; return; }
+        withAudio = !!d.audio;
+        pn.hidden = !withAudio; pm.hidden = true; pv.hidden = false;
+        pv.src = "/library/file/" + id + "/media";
+        if (withAudio) pa.src = "/library/file/" + id + "/media?track=audio";
+      }).catch(function () { pm.textContent = "Не удалось связаться с сайтом."; });
+    });
+  }
+
   document.querySelectorAll("select[data-nav]").forEach(function (s) {
     s.addEventListener("change", function () { location.href = s.getAttribute("data-nav") + s.value; });
   });

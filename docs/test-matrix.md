@@ -139,6 +139,11 @@
 | Интерфейс: настоящее имя хоста и IP сервера | `tests/unit/test_sysmetrics.py::test_sample_reports_real_hostname_and_own_address`, `tests/integration/test_web.py::test_servers_show_real_hostname_and_address` |
 | 402 Payment Required — доступ ограничен, без повторов и обхода | `tests/unit/test_retry.py::test_classify` (параметр 402) |
 | Стенд только с настоящими серверами (`--agents 0`) | `tests/integration/test_cli_demo.py::test_zero_agents_profile_creates_only_users_for_real_servers` |
+| Простой интерфейс: добавление сервера и задание без YAML, подключение сервера из реестра к идущему заданию | `tests/integration/test_web.py::test_simple_add_server_and_job_without_yaml`, `tests/integration/test_web.py::test_api_post_workers_registers_server` |
+| Понятный интерфейс: русские статусы с кодом ТЗ в подсказке, кнопки на панели, быстрые фильтры результатов | `tests/integration/test_web.py::test_statuses_are_shown_in_russian_with_spec_code_in_tooltip`, `tests/integration/test_web.py::test_dashboard_has_controls_and_next_step_hint_for_operator`, `tests/integration/test_web.py::test_menu_keeps_log_and_audit_visible_and_results_have_quick_filters` |
+| Повторный запуск стенда не плодит пробное задание | `tests/integration/test_cli_demo.py::test_restarting_the_stand_does_not_duplicate_the_demo_job` |
+| Библиотека: список, просмотр с перемоткой (Range), скачивание, удаление, роли, безопасность путей из базы | `tests/integration/test_library.py::test_library_lists_downloaded_files_with_role_based_actions`, `tests/integration/test_library.py::test_media_streams_with_range_support`, `tests/integration/test_library.py::test_delete_removes_files_hides_entry_and_is_audited`, `tests/integration/test_library.py::test_path_from_database_is_never_trusted`, `tests/integration/test_library.py::test_unreachable_server_and_missing_file_give_readable_errors` |
+| Темы оформления: светлая, тёмная, «Сакура» | `tests/integration/test_library.py::test_theme_switcher_and_three_themes_are_served` |
 
 ## 4. Раздел 22: состав сдаваемых материалов
 

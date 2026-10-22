@@ -2,6 +2,7 @@
 {% block title %}Аудит · LabCrawler{% endblock %}
 {% block content %}
 <h1>Журнал аудита</h1>
+<p class="lead">Кто, когда и что сделал: входы, создание и запуск заданий, добавление серверов, SSH-сеансы. Записи нельзя изменить из интерфейса.</p>
 <form method="get" action="/audit" class="inline card">
   <div><label for="aa">Кто</label><input id="aa" name="actor" value="{{ f.actor }}"></div>
   <div><label for="ac">Действие содержит</label><input id="ac" name="action" value="{{ f.action }}" placeholder="job.stop"></div>
