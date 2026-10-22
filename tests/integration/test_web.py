@@ -365,3 +365,20 @@ def test_offline_server_does_not_show_stale_download_progress(lc_app, engine):
         s.commit()
     html = c.get("/ui/f/workers").text
     assert "нет связи" in html and "данные устарели" in html and "<progress" not in html
+
+
+def test_simple_job_splits_a_small_range_into_blocks_for_every_server(lc_app, engine):
+    """Блок по умолчанию подбирается по диапазону: диапазон в 501 ID на трёх серверах — не один блок на 1000 ID."""
+    from lc_coordinator.services import jobs as jobsvc
+
+    assert jobsvc.auto_chunk_size(1000, 1500, 3) == 56 and jobsvc.auto_chunk_size(0, 99, 3) == 12
+    assert jobsvc.auto_chunk_size(0, 5, 3) == 10 and jobsvc.auto_chunk_size(0, 10**9, 3) == 1000 and jobsvc.auto_chunk_size(0, None, 3) == 1000
+    ca, _ = login_form(lc_app, "administrator")
+    for n in ("a1", "a2", "a3"):
+        assert _add_srv(ca, n, f"10.0.0.{n[-1]}").status_code == 200
+    r = ca.post("/ui/jobs/create-simple", headers={"X-CSRF-Token": csrf_of(ca)}, json={
+        "range_from": 1000, "range_to": 1500, "srv": {"a1": "on", "a2": "on", "a3": "on"}})
+    assert r.status_code == 200, r.text
+    with Session(engine) as s:
+        job = s.query(m.Job).one()
+        assert job.chunk_size == 56

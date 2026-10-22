@@ -122,7 +122,7 @@ def _stalled(s: Session, job: m.Job, now: datetime) -> bool:
         return False
     last = s.scalar(select(func.max(m.Item.updated_at)).where(m.Item.job_id == job.id))
     ref = last or job.started_at
-    return ref is not None and (now - ref).total_seconds() > 60
+    return ref is not None and (now - ref).total_seconds() > 180      # результаты приходят пачками: при низком лимите запросов это минуты
 
 
 def _parse_errors(s: Session, job: m.Job, now: datetime) -> bool:

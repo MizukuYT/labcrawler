@@ -90,8 +90,17 @@ def server_cfg_of(w: m.Worker, threads: int | None = None) -> ServerCfg:
     return ServerCfg.model_validate({k: v for k, v in data.items() if v is not None})
 
 
+def auto_chunk_size(range_from: int, range_to: int | None, n_servers: int) -> int:
+    """Размер блока по умолчанию: небольшой диапазон делится минимум на ~3 блока на сервер, иначе все серверы, кроме одного, простаивают
+    (блок на 1000 ID при диапазоне в 500 ID достался бы одному серверу). Для большого и бесконечного диапазона — 1000."""
+    if range_to is None:
+        return 1000
+    total = max(1, range_to - range_from + 1)
+    return max(10, min(1000, -(-total // (max(1, n_servers) * 3))))
+
+
 def build_simple_config(s: Session, *, range_from: int | None, range_to: int | None, servers: list[str],
-                        threads: dict[str, int] | None = None, rate_limit_rps: float = 5.0, chunk_size: int = 1000,
+                        threads: dict[str, int] | None = None, rate_limit_rps: float = 5.0, chunk_size: int | None = None,
                         max_retries: int = 4, request_timeout_s: float = 20.0, url_template: str | None = None,
                         stop_on_consecutive_missing: int | None = None) -> JobConfig:
     """Конфигурация задания из простой формы: диапазон, выбранные серверы из реестра, скорость; остальное — разумные значения."""
@@ -100,6 +109,8 @@ def build_simple_config(s: Session, *, range_from: int | None, range_to: int | N
     rng: dict = {"from": range_from or 0}
     if range_to is not None:
         rng["to"] = range_to
+    if chunk_size is None:
+        chunk_size = auto_chunk_size(range_from or 0, range_to, len(servers))
     job: dict = {"range": rng, "global_rate_limit_rps": rate_limit_rps, "chunk_size": chunk_size, "max_retries": max_retries,
                  "request_timeout_seconds": request_timeout_s, "stop_on_consecutive_missing": stop_on_consecutive_missing}
     if url_template:

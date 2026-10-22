@@ -443,7 +443,7 @@ class SimpleJobReq(BaseModel):
     srv: dict[str, str] = {}         # отмеченные серверы: имя -> "on"
     thr: dict[str, int] = {}         # потоки по серверам (необязательно)
     rate: float = 5.0
-    chunk: int = 1000
+    chunk: int | None = None          # пусто — размер блока подбирается по диапазону и числу серверов
     retries: int = 4
     timeout: float = 20.0
     url: str | None = None
