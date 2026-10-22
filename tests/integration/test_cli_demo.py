@@ -72,7 +72,7 @@ def test_zero_agents_profile_creates_only_users_for_real_servers(engine, pg_url,
 
 
 def test_restarting_the_stand_does_not_duplicate_the_demo_job(engine, pg_url, tmp_path):
-    """start.bat запускает bootstrap при каждом включении стенда: пробное задание создаётся один раз."""
+    """bootstrap запускается при каждом включении стенда: пробное задание создаётся один раз."""
     run(pg_url, tmp_path, "basic")
     run(pg_url, tmp_path, "basic")
     with Session(engine) as s:

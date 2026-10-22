@@ -181,7 +181,7 @@ def cmd_bootstrap_demo(a) -> int:
             s.commit()
             return 0
         if s.scalar(select(m.Job.id).where(m.Job.name == "demo").limit(1)) is not None:
-            # повторный запуск стенда (start.bat каждый день): пробное задание уже есть, второе не создаём
+            # повторный запуск стенда (стенд поднимают каждый день): пробное задание уже есть, второе не создаём
             print("пробное задание demo уже существует — пропуск")
             s.commit()
             return 0
