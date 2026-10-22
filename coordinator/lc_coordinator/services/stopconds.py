@@ -19,7 +19,9 @@ from lc_coordinator.services import jobs as jobsvc
 from lc_coordinator.services import leasing
 from lc_coordinator.services.audit import emit_event
 
-NO_WORKERS_GRACE = timedelta(seconds=60)
+# Пока хоть один сервер подавал признаки жизни за это время (и после запуска координатора прошло столько же), задание не считается брошенным.
+# 5 минут: перезапуск координатора, обновление агентов или просадка виртуальных машин не должны проваливать многочасовое задание.
+NO_WORKERS_GRACE = timedelta(minutes=5)
 
 # причина -> (завершить как completed | как failed)
 FAIL_REASONS = {"no_healthy_workers", "config_error"}

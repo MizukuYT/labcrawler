@@ -86,7 +86,7 @@ def test_no_healthy_workers_fails_job_after_grace(engine):
     jid = mkjob(engine)
     now = datetime.now(timezone.utc)
     with Session(engine) as s:
-        s.get(m.Job, jid).started_at = now - timedelta(seconds=120)
+        s.get(m.Job, jid).started_at = now - timedelta(seconds=420)
         s.commit()
     assert evaluate(engine, jid, now) == "no_healthy_workers"
     with Session(engine) as s:                                           # живой heartbeat снимает условие
@@ -97,7 +97,7 @@ def test_no_healthy_workers_fails_job_after_grace(engine):
     # после перезапуска координатора ждём grace, прежде чем судить о серверах
     with Session(engine) as s:
         w = s.query(m.Worker).one()
-        w.last_heartbeat_at = now - timedelta(seconds=300)
+        w.last_heartbeat_at = now - timedelta(seconds=600)
         s.commit()
         job = s.get(m.Job, jid)
         assert stopconds.evaluate(s, job, now, boot_time=now - timedelta(seconds=5)) is None
@@ -222,3 +222,15 @@ def test_cli_create_job_from_to_equivalent(engine, pg_url, tmp_path, monkeypatch
     import pytest as _pt
     with _pt.raises(SystemExit):
         cli.main(["create-job", str(cfg), "--from", "9", "--to", "3"])             # A > B отклоняется
+
+
+def test_short_loss_of_all_heartbeats_does_not_fail_a_running_job(engine):
+    """Регрессия: пока координатор перезапускали и обновляли агентов, все серверы на минуту замолчали, и задание на 1000 ID закончилось ошибкой."""
+    jid = mkjob(engine)
+    now = datetime.now(timezone.utc)
+    with Session(engine) as s:
+        s.get(m.Job, jid).started_at = now - timedelta(hours=1)
+        w = s.query(m.Worker).one()
+        w.status, w.last_heartbeat_at = "offline", now - timedelta(seconds=150)           # молчат 2,5 минуты
+        s.commit()
+    assert evaluate(engine, jid, now) is None
