@@ -74,6 +74,7 @@ services:
     environment:
       DATABASE_URL_FILE: /run/secrets/database_url
       LC_DEMO_PROFILE: ${LC_DEMO_PROFILE:-basic}
+      LC_DEMO_PASSWORD: ${LC_DEMO_PASSWORD:-}                  # один известный пароль для всех пользователей стенда (пусто — случайные)
     secrets: [database_url]
     volumes: [demo:/demo]
     networks: [db]
