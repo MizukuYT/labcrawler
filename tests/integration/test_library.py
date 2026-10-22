@@ -301,3 +301,25 @@ def test_watch_page_plays_with_plain_video_tag_and_separate_audio(lc_app, engine
     r = cv.get(f"/library/watch/{fid}")
     assert r.status_code == 502 and "файла нет" in r.text and "<video" not in r.text
     assert cv.get("/library/watch/999999").status_code == 404
+
+
+def test_total_size_is_the_sum_of_files_not_multiplied(lc_app, engine, conn_app):
+    """Регрессия: «Общий размер» считался как сумма × число файлов, пока в библиотеке был один файл, это не было заметно."""
+    fid, files = seed(engine)
+    conn_app(files)
+    with Session(engine) as s:
+        job_id = s.query(m.Job).one().id
+        w1 = s.query(m.Worker).filter_by(name="w1").one()
+        for ext_id in (200673500, 200673501):
+            it = m.Item(job_id=job_id, external_id=ext_id, status="completed", worker_id=w1.id)
+            s.add(it)
+            s.flush()
+            dl = m.Download(item_id=it.id, worker_id=w1.id, status="completed")
+            s.add(dl)
+            s.flush()
+            s.add(m.FileRec(download_id=dl.id, storage_path=f"/data/videos/200/{ext_id}/video.mp4", size=1000, server_name="w1"))
+        s.commit()
+    rows, total, size = lib.list_library(Session(engine))
+    assert total == 3 and size == len(VIDEO) + 2000
+    cv, _ = login_form(lc_app, "viewer")
+    assert "Файлов: <strong>3</strong>" in cv.get("/library").text

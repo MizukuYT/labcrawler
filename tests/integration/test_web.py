@@ -353,3 +353,15 @@ def test_menu_keeps_log_and_audit_visible_and_results_have_quick_filters(lc_app,
     assert f"/items?job={jid}&status=completed" in items and "скачанные" in items
     for path in ("/", "/workers", "/jobs", "/items", "/logs", "/audit"):
         assert 'class="lead"' in ca.get(path).text, path                                # пояснение под заголовком
+
+
+def test_offline_server_does_not_show_stale_download_progress(lc_app, engine):
+    """Сервер без связи не должен выглядеть «качающим»: показывается последний снимок, но не прогресс файлов."""
+    jid, wid = seed_dashboard(engine)
+    c, _ = login_form(lc_app, "viewer")
+    assert "<progress" in c.get("/ui/f/workers").text                          # на связи: прогресс виден
+    with Session(engine) as s:
+        s.get(m.Worker, wid).status = "offline"
+        s.commit()
+    html = c.get("/ui/f/workers").text
+    assert "нет связи" in html and "данные устарели" in html and "<progress" not in html

@@ -53,8 +53,8 @@ def list_library(s: Session, *, q: str | None = None, worker: str | None = None,
             .outerjoin(m.MediaMetadata, m.MediaMetadata.item_id == m.Item.id)
             .where(*cond))
     total = s.scalar(select(func.count()).select_from(base.with_only_columns(m.FileRec.id).subquery())) or 0
-    size = s.scalar(select(func.coalesce(func.sum(m.FileRec.size), 0)).select_from(
-        base.with_only_columns(m.FileRec.id, m.FileRec.size).subquery())) or 0
+    sq = base.with_only_columns(m.FileRec.id, m.FileRec.size).subquery()
+    size = s.scalar(select(func.coalesce(func.sum(sq.c.size), 0))) or 0          # сумма по подзапросу, а не по таблице (иначе размер умножится на число файлов)
     rows = s.execute(base.order_by(m.FileRec.downloaded_at.desc().nulls_last(), m.FileRec.id.desc())
                      .limit(max(1, min(limit, 500))).offset(offset)).all()
     out = []
