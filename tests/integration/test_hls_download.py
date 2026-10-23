@@ -256,3 +256,31 @@ async def test_already_downloaded_is_idempotent(mock, tmp_path, monkeypatch):
     r2 = await dl(mock, tmp_path, out.plan)
     assert r2.already_present and r2.sha256 == r1.sha256
     assert (await stats(mock))["by_kind"].get("asset", 0) == n
+
+
+async def test_rehash_of_existing_file_does_not_block_event_loop(mock, tmp_path, monkeypatch):
+    """Регрессия: повторная обработка уже скачанного файла в гигабайты хэшировалась в цикле событий, и heartbeat молчал минутами."""
+    import time
+
+    from lc_agent import hlsdl
+
+    monkeypatch.setattr(hls, "ffmpeg_path", lambda: None)
+    out = await preflight(mock)
+    await dl(mock, tmp_path, out.plan)
+    real = hlsdl._sha_of
+    monkeypatch.setattr(hlsdl, "_sha_of", lambda *a, **k: (time.sleep(0.6), real(*a, **k))[1])      # «большой» файл: хэш идёт 0.6 с
+    gaps, stop = [], False
+
+    async def ticker():
+        last = time.monotonic()
+        while not stop:
+            await asyncio.sleep(0.05)
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+
+    task = asyncio.create_task(ticker())
+    r2 = await dl(mock, tmp_path, out.plan)
+    stop = True
+    await task
+    assert r2.already_present and max(gaps) < 0.4

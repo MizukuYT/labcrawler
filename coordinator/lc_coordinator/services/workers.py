@@ -19,6 +19,7 @@ from lc_coordinator.services import metrics as metricsvc
 
 COORDINATOR_VERSION = "1.0.0"
 HEARTBEAT_INTERVAL = 5
+OFFLINE_GRACE = 6 * HEARTBEAT_INTERVAL      # 30 с без heartbeat: канал между сетями (Tailscale, Wi-Fi) бывает рваным, а блок живёт по аренде 30 с
 
 
 def db_now(s: Session) -> datetime:
@@ -158,8 +159,8 @@ def worker_out(w: m.Worker, now: datetime | None = None, chunks: list[dict] | No
     }
 
 
-def mark_offline(s: Session, now: datetime | None = None, grace: float = 2 * HEARTBEAT_INTERVAL) -> int:
-    """Серверы без heartbeat дольше двух интервалов помечаются offline."""
+def mark_offline(s: Session, now: datetime | None = None, grace: float = OFFLINE_GRACE) -> int:
+    """Серверы без heartbeat дольше OFFLINE_GRACE помечаются offline."""
     now = now or db_now(s)
     n = 0
     for w in s.scalars(select(m.Worker).where(m.Worker.status == "online")):

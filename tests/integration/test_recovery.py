@@ -163,7 +163,7 @@ def test_background_loops_reap_leases_and_mark_offline(engine, pg_url):
     with Session(engine) as s:
         w = s.query(m.Worker).one()
         ch = leasing.lease(s, w.id)
-        w.status, w.last_heartbeat_at = "online", datetime.now(timezone.utc) - timedelta(seconds=30)
+        w.status, w.last_heartbeat_at = "online", datetime.now(timezone.utc) - timedelta(seconds=90)
         s.commit()
     db.init_db(pg_url)
     app = create_app(Settings(session_secret="x"), background=True, fast_s=0.2, alerts_s=0.3)

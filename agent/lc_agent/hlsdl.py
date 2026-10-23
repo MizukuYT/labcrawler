@@ -64,7 +64,7 @@ async def hls_download(plan: DownloadPlan, dest_root: Path, meta: dict, *, clien
 
     # уже скачано (повторная обработка по at-least-once)
     if final.exists() and (d / "metadata.json").exists():
-        sha = _sha_of(final).hexdigest()
+        sha = (await asyncio.to_thread(_sha_of, final)).hexdigest()       # файл может быть в гигабайты: не в цикле событий, иначе heartbeat молчит минутами
         res = DownloadResult(final, final.stat().st_size, plan.mime, sha, already_present=True)
         write_metadata(dest_root, plan.item_id, _meta_fields(plan, meta, res, server, "completed"))
         if journal:

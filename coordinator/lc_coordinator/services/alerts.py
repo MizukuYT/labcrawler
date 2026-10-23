@@ -10,7 +10,7 @@ from lc_common.states import JobState
 from lc_coordinator import models as m
 from lc_coordinator.services import forecast as forecastsvc
 from lc_coordinator.services.audit import emit_event
-from lc_coordinator.services.workers import COORDINATOR_VERSION, HEARTBEAT_INTERVAL, db_now
+from lc_coordinator.services.workers import COORDINATOR_VERSION, OFFLINE_GRACE, db_now
 
 ALERT_CODES = (
     "worker_unreachable", "heartbeat_lost", "low_disk", "high_cpu_ram", "error_rate", "many_429",
@@ -67,7 +67,7 @@ def evaluate(s: Session, now: datetime | None = None) -> int:
         res = w.resources or {}
         met = res.get("metrics", {}) or {}
         age = (now - w.last_heartbeat_at).total_seconds() if w.last_heartbeat_at else None
-        lost = age is not None and age > 2 * HEARTBEAT_INTERVAL
+        lost = age is not None and age > OFFLINE_GRACE
         changed += _set(s, "heartbeat_lost", w.name, lost, f"{w.name}: агент перестал отправлять heartbeat", worker_id=w.id)
         free_gb = res.get("free_disk_gb")
         changed += _set(s, "low_disk", w.name, free_gb is not None and free_gb < (w.min_free_space_gb or 0),

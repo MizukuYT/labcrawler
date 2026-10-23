@@ -65,7 +65,7 @@ class CoordinatorClient:
         return h
 
     async def _call(self, method: str, path: str, body: Any = None, *, patient: bool = True,
-                    traceparent: str | None = None) -> httpx.Response:
+                    traceparent: str | None = None, timeout: float | None = None) -> httpx.Response:
         """Повторяет при сетевых ошибках и 429/5xx (рестарт координатора/БД) до max_wait секунд."""
         raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode() if body is not None else b""
         waited, attempt = 0.0, 0
@@ -80,7 +80,8 @@ class CoordinatorClient:
                 headers.update(signing.sign_request(self.signing_key, method, path, raw))   # новая подпись на каждую попытку
                 nonce = headers[signing.H_NONCE]
             try:
-                r = await self.http.request(method, self.base_url + path, content=raw or None, headers=headers)
+                r = await self.http.request(method, self.base_url + path, content=raw or None, headers=headers,
+                                            **({} if timeout is None else {"timeout": timeout}))
             except httpx.HTTPError as e:
                 err: Exception = Unavailable(f"{e.__class__.__name__}")
             else:
@@ -121,7 +122,8 @@ class CoordinatorClient:
         return f"/api/workers/{self.worker_id}/{tail}"
 
     async def heartbeat(self, req: HeartbeatReq) -> HeartbeatResp:
-        r = await self._call("POST", self._p("heartbeat"), req.model_dump(mode="json"), patient=False)
+        r = await self._call("POST", self._p("heartbeat"), req.model_dump(mode="json"), patient=False,
+                             timeout=8.0)      # короткий тайм-аут: зависший запрос не молчит 30 с, следующий heartbeat уйдёт через 5 с
         r.raise_for_status()
         return HeartbeatResp.model_validate(r.json())
 

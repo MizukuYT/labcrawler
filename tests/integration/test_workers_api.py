@@ -147,7 +147,7 @@ def test_heartbeat_loss_alert_dedup_and_resolve(env, engine):
     a.heartbeat()
     with Session(engine) as s:
         w = s.get(m.Worker, __import__("uuid").UUID(a.id))
-        w.last_heartbeat_at = wsvc.db_now(s) - timedelta(seconds=11)
+        w.last_heartbeat_at = wsvc.db_now(s) - timedelta(seconds=31)
         s.commit()
         assert alerts.evaluate(s) >= 1
         assert alerts.evaluate(s) == 0                      # второй раз не дублируется
