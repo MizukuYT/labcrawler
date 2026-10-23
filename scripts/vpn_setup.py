@@ -57,7 +57,12 @@ def remote_join_command(name: str, authkey: str, laptop_ts_ip: str) -> str:
     q = shlex.quote
     return (
         "set -e; "
-        "command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sudo sh; "
+        # ставим из apt-репозитория pkgs.tailscale.com (сайт tailscale.com со скриптом install.sh у некоторых провайдеров не открывается)
+        "if ! command -v tailscale >/dev/null; then "
+        ". /etc/os-release; base=https://pkgs.tailscale.com/stable/$ID/$VERSION_CODENAME; "
+        "curl -fsSL --max-time 60 $base.noarmor.gpg | sudo tee /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null; "
+        "curl -fsSL --max-time 60 $base.tailscale-keyring.list | sudo tee /etc/apt/sources.list.d/tailscale.list >/dev/null; "
+        "sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y tailscale; fi; "
         f"sudo tailscale up --authkey={q(authkey)} --hostname={q(name)} --accept-dns=false; "
         "sudo sed -i '/coordinator-tls/d' /etc/hosts; "
         f"echo {q(laptop_ts_ip + ' coordinator-tls mock')} | sudo tee -a /etc/hosts >/dev/null; "
