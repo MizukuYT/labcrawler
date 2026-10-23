@@ -56,7 +56,7 @@ def remote_join_command(name: str, authkey: str, laptop_ts_ip: str) -> str:
     """Одна команда для сервера (выполняется через ssh -t, sudo спросит пароль): установка, вход в сеть, имя coordinator-tls."""
     q = shlex.quote
     return (
-        "set -e; "
+        "echo 'Введите пароль sudo сервера (английская раскладка), один раз:'; sudo -v || exit 1; set -e; "   # пароль спрашивается один раз, отдельно
         # ставим из apt-репозитория pkgs.tailscale.com (сайт tailscale.com со скриптом install.sh у некоторых провайдеров не открывается)
         "if ! command -v tailscale >/dev/null; then "
         ". /etc/os-release; base=https://pkgs.tailscale.com/stable/$ID/$VERSION_CODENAME; "
