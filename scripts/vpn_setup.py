@@ -62,6 +62,7 @@ def remote_join_command(name: str, authkey: str, laptop_ts_ip: str) -> str:
         ". /etc/os-release; base=https://pkgs.tailscale.com/stable/$ID/$VERSION_CODENAME; "
         "curl -fsSL --max-time 60 $base.noarmor.gpg | sudo tee /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null; "
         "curl -fsSL --max-time 60 $base.tailscale-keyring.list | sudo tee /etc/apt/sources.list.d/tailscale.list >/dev/null; "
+        "sudo DEBIAN_FRONTEND=noninteractive dpkg --configure -a; sudo DEBIAN_FRONTEND=noninteractive apt-get -f install -y -qq; "   # довести прерванную раньше установку
         "sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y tailscale; fi; "
         f"sudo tailscale up --authkey={q(authkey)} --hostname={q(name)} --accept-dns=false; "
         "sudo sed -i '/coordinator-tls/d' /etc/hosts; "
