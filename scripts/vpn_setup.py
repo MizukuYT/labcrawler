@@ -84,7 +84,13 @@ def server_ts_ip(lan_ip: str) -> str:
 
 
 def add_known_host(ip: str) -> None:
-    out = subprocess.run(["ssh-keyscan", "-t", "ed25519", ip], capture_output=True, text=True, timeout=30).stdout.strip()
+    out = ""
+    for _ in range(8):           # сразу после входа в сеть путь к серверу может появиться не сразу: повторяем до ~2 минут
+        raw = subprocess.run(["ssh-keyscan", "-T", "10", "-t", "ed25519", ip], capture_output=True, text=True, timeout=40).stdout
+        out = "\n".join(ln for ln in raw.splitlines() if ln.strip() and not ln.startswith("#")).strip()      # без строк-комментариев
+        if out:
+            break
+        time.sleep(10)
     if not out:
         print(f"  не удалось получить отпечаток SSH {ip}")
         return
