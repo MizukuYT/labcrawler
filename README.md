@@ -17,6 +17,8 @@
 
 ## Быстрый старт
 
+Требования: Python 3.10+, Docker с Docker Compose, Git.
+
 ```bash
 python -m venv .venv && .venv/Scripts/pip install -e ".[dev]"     # Linux/macOS: .venv/bin/pip
 python scripts/gen_secrets.py
