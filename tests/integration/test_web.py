@@ -272,9 +272,9 @@ def test_simple_add_server_and_job_without_yaml(lc_app, engine):
     assert _add_srv(ca, "s2", "10.0.0.2").status_code == 200
     assert _add_srv(ca, "s3", "").status_code == 422                             # пустой адрес — понятная ошибка
     page = ca.get("/workers").text
-    assert "Добавить сервер" in page and 'href="/workers/new"' in page
+    assert "Добавить агента" in page and 'href="/workers/new"' in page
     assert 'action="/ui/servers/add"' in ca.get("/workers/new").text and co.get("/workers/new").status_code == 403
-    assert "Добавить сервер" not in co.get("/workers").text                      # оператору форма не нужна
+    assert "Добавить агента" not in co.get("/workers").text                      # оператору форма не нужна
     jobs = co.get("/jobs").text
     assert 'name="srv::s1"' in jobs and 'name="srv::s2"' in jobs and 'action="/ui/jobs/create-simple"' in jobs
 
@@ -348,7 +348,11 @@ def test_menu_keeps_log_and_audit_visible_and_results_have_quick_filters(lc_app,
     cv, _ = login_form(lc_app, "viewer")
     nav = ca.get("/").text
     assert nav.count('<nav class="nav"') == 1 and 'href="/more"' in nav and 'href="/library"' in nav       # в меню 4 пункта и «Ещё»
-    assert 'href="/items"' not in nav and 'href="/logs"' not in nav and "<details" not in nav            # остальное — на странице «Ещё»
+    assert "<details" not in nav                                                                          # выпадающий список на CSS: обновление страницы его не схлопывает
+    menu = nav.split('class="dd-menu"')[1].split("</div>")[0]                                             # остальное — в выпадающем списке «Ещё»
+    assert all(f'href="{p}"' in menu for p in ("/items", "/logs", "/audit", "/traces", "/system"))
+    vmenu = cv.get("/").text.split('class="dd-menu"')[1].split("</div>")[0]
+    assert 'href="/logs"' in vmenu and 'href="/audit"' not in vmenu and 'href="/system"' not in vmenu    # пункты зависят от роли
     more = ca.get("/more").text
     assert all(f'href="{p}"' in more for p in ("/items", "/logs", "/audit", "/traces", "/system"))
     vmore = cv.get("/more").text

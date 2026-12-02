@@ -1,17 +1,88 @@
 {% extends "base.html" %}
-{% block title %}Добавить сервер · LabCrawler{% endblock %}
+{% block title %}Добавить агента · LabCrawler{% endblock %}
 {% block content %}
-<h1>Добавить сервер</h1>
-<p class="lead">Укажите имя и адрес Linux-сервера. Система подключится по SSH, установит агента и запустит его — больше ничего делать не нужно. Установка занимает до минуты: страница в это время ждёт ответа.</p>
+<h1>Добавить агента</h1>
+<p class="lead">Агент — программа, которая работает на вашем сервере: хранит, скачивает и отдаёт видео. Введите SSH-доступ к серверу (логин и пароль или приватный ключ):
+  сайт сам загрузит и запустит агента и подключит его к сети. Пароль и ключ нигде не сохраняются.</p>
 <p><a href="/workers">← все серверы</a></p>
+
 <div class="card">
+  <h2 class="card-title">Подключение по SSH</h2>
+  <form method="post" action="/ui/servers/onboard" autocomplete="off"><input type="hidden" name="_csrf" value="{{ csrf }}">
+    <div class="row">
+      <div><label for="on">Имя</label><input id="on" name="name" required maxlength="64" placeholder="teacher-1"></div>
+      <div><label for="oh">Адрес (IP или имя)</label><input id="oh" name="host" required placeholder="203.0.113.10"></div>
+      <div><label for="ou">Логин</label><input id="ou" name="user" required maxlength="64" placeholder="root" autocapitalize="off" spellcheck="false"></div>
+    </div>
+    <p class="muted small">Заполните <strong>пароль</strong> или вставьте <strong>приватный ключ</strong> — достаточно одного из двух.</p>
+    <div class="row">
+      <div><label for="op">Пароль</label><input id="op" name="password" type="password" maxlength="256" autocomplete="new-password"></div>
+    </div>
+    <label for="okey">или приватный ключ (текст файла, например id_ed25519 или .pem)</label>
+    <textarea id="okey" name="private_key" rows="4" maxlength="16384" spellcheck="false" autocomplete="off" autocapitalize="off" class="key-in"
+      placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;…&#10;-----END OPENSSH PRIVATE KEY-----"></textarea>
+    <div class="row">
+      <div><label for="okp">Парольная фраза ключа (если ключ с паролем)</label><input id="okp" name="key_passphrase" type="password" maxlength="256" autocomplete="new-password"></div>
+    </div>
+    <details class="sub"><summary>Дополнительно (порт, потоки, sudo, Tailscale для другой сети)</summary>
+      <div class="row">
+        <div><label for="oport">SSH-порт</label><input id="oport" name="port" type="number" min="1" max="65535" placeholder="22"></div>
+        <div><label for="ot">Потоки</label><input id="ot" name="threads" type="number" min="1" max="4096" placeholder="8"></div>
+        <div><label for="os">Пароль sudo (если не такой же)</label><input id="os" name="sudo_password" type="password" maxlength="256" autocomplete="new-password"></div>
+      </div>
+      <p class="muted small">Чтобы агент работал из любой сети (например, ноутбук или сервер сменят сеть) и для сервера в другой сети: ключ Tailscale (Reusable) —
+        сайт сам поставит Tailscale, подключит сервер к вашей сети и будет ходить на него по адресу 100.x. Нужны root или sudo на сервере (для входа по ключу укажите пароль sudo).
+        Если вы сейчас в другой сети, а новый сервер стоит дома за роутером (192.168.x.x), выберите ниже уже подключённый домашний сервер как SSH-прокси и укажите ключ Tailscale.</p>
+      <div class="row">
+        <div><label for="ok">Ключ Tailscale (необязательно)</label><input id="ok" name="tailscale_key" type="password" maxlength="256" autocomplete="off" placeholder="{{ 'задан на сервере координатора (можно не вводить)' if has_default_ts else 'tskey-auth-…' }}"></div>
+        <div><label for="oi">Адрес этого компьютера в Tailscale</label><input id="oi" name="coordinator_ts_ip" maxlength="45" value="{{ ts_default }}" placeholder="100.x.y.z"></div>
+        {% if servers %}
+        <div><label for="ovia">Через сервер (SSH-прокси)</label>
+          <select id="ovia" name="via_worker">
+            <option value="">Авто (напрямую, иначе через онлайн-серверы)</option>
+            {% for x in servers %}<option value="{{ x.id }}">{{ x.name }} ({{ x.host }} · {{ x.status | ru }})</option>{% endfor %}
+          </select>
+        </div>
+        {% endif %}
+      </div>
+    </details>
+    <div class="row"><button class="primary" type="submit">Добавить агента</button></div>
+  </form>
+  <ol class="muted small ob-plan">
+    <li>Вход по паролю или ключу, проверка отпечатка сервера; сайт кладёт на сервер свой ключ — дальше пароль и ваш ключ не нужны.</li>
+    <li>Проверка Python 3.10+ и venv (при необходимости ставятся через sudo), выбор каталога для видео.</li>
+    <li>Проверка связи сервера с координатором, адрес координатора прописывается в /etc/hosts; при необходимости — Tailscale.</li>
+    <li>Установка и запуск агента; сервер появляется на странице «Серверы» со статусом «на связи».</li>
+  </ol>
+</div>
+
+<details class="card sub"><summary>Сервер подключится сам (без входящего SSH, например за NAT преподавателя)</summary>
+  <p class="muted">Если к серверу нельзя зайти по SSH снаружи или владелец хочет запустить подключение сам: сайт выдаст одноразовую команду для терминала Linux-сервера.
+    Сервер сам скачает пакет агента и подключится к координатору (через Tailscale или публичный адрес туннеля).</p>
+  <form method="post" action="/ui/servers/enroll-command" autocomplete="off"><input type="hidden" name="_csrf" value="{{ csrf }}">
+    <div class="row">
+      <div><label for="en">Имя сервера</label><input id="en" name="name" required maxlength="64" placeholder="teacher-1"></div>
+      <div><label for="et">Потоки</label><input id="et" name="threads" type="number" min="1" max="4096" placeholder="8"></div>
+      <div><label for="eurl">Адрес координатора для сервера (необязательно)</label><input id="eurl" name="coordinator_url" placeholder="по умолчанию LC_PUBLIC_URL или https://…trycloudflare.com"></div>
+    </div>
+    <div class="row">
+      <div><label for="ets">Ключ Tailscale (если сервер должен войти в ваш Tailscale)</label><input id="ets" name="tailscale_key" type="password" maxlength="256" autocomplete="off" placeholder="{{ 'задан на сервере координатора (можно не вводить)' if has_default_ts else 'tskey-auth-…' }}"></div>
+      <div><label for="eip">IP координатора в Tailscale (для https://coordinator-tls:8443)</label><input id="eip" name="coordinator_ip" maxlength="45" value="{{ ts_default }}" placeholder="100.x.y.z"></div>
+    </div>
+    <div class="row"><button class="primary" type="submit">Получить команду установки</button></div>
+  </form>
+</details>
+
+<details class="card sub"><summary>Ключ сайта уже на сервере (быстрое добавление)</summary>
+  <p class="muted">Укажите имя и адрес Linux-сервера, на котором уже есть ключ координатора. Система подключится по SSH, установит агента и запустит его.
+    Установка занимает до минуты: страница в это время ждёт ответа.</p>
   <form method="post" action="/ui/servers/add"><input type="hidden" name="_csrf" value="{{ csrf }}">
     <div class="row">
       <div><label for="an">Имя</label><input id="an" name="name" required maxlength="64" placeholder="worker-5"></div>
       <div><label for="ah">Адрес (IP или имя)</label><input id="ah" name="host" required placeholder="192.168.0.91"></div>
       <div><label for="at">Потоки</label><input id="at" name="threads" type="number" min="1" max="4096" placeholder="8"></div>
     </div>
-    <details class="sub"><summary>Дополнительно</summary>
+    <details class="sub"><summary>Дополнительно (порт, потоки, sudo, Tailscale для другой сети)</summary>
       <div class="row">
         <div><label for="au">SSH-пользователь</label><input id="au" name="ssh_user" placeholder="downloader"></div>
         <div><label for="ap">SSH-порт</label><input id="ap" name="ssh_port" type="number" min="1" max="65535" placeholder="22"></div>
@@ -22,5 +93,5 @@
     </details>
     <div class="row"><button class="primary" type="submit">Добавить и подключить</button></div>
   </form>
-</div>
+</details>
 {% endblock %}

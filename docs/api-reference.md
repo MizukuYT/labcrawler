@@ -42,9 +42,11 @@
 | `GET` | `/api/users` | ops |
 | `PUT` | `/api/users/{user_id}/quota` | ops |
 | `GET` | `/api/workers` | workers |
+| `POST` | `/api/workers` | workers |
 | `POST` | `/api/workers/register` | workers |
 | `GET` | `/api/workers/{worker_id}` | workers |
 | `PATCH` | `/api/workers/{worker_id}` | workers |
+| `GET` | `/api/workers/{worker_id}/bootstrap` | workers |
 | `POST` | `/api/workers/{worker_id}/check` | workers |
 | `POST` | `/api/workers/{worker_id}/complete` | workers |
 | `POST` | `/api/workers/{worker_id}/deploy` | workers |

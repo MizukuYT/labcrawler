@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Команда подключения {{ srv_name }} · LabCrawler{% endblock %}
+{% block content %}
+<h1>Команда для сервера {{ srv_name }}</h1>
+{% include "_server_tabs.html" %}
+<p class="lead">Передайте эту одноразовую команду владельцу сервера (или выполните её в терминале сервера). Сервер сам скачает агента, поставит зависимости и подключится к координатору — входящий SSH не нужен.</p>
+
+<div class="card">
+  <h2 class="card-title">1. Запустите на удалённом сервере (Linux)</h2>
+  <pre class="mono card cmd-box">{{ command }}</pre>
+  <p class="muted small">Команда содержит одноразовый токен регистрации — она не сохраняется в журнале и действует до первого подключения агента.
+    {% if coord_ip %}Запросы пойдут к координатору через адрес <span class="mono">{{ coord_ip }}</span> ({{ coord_url }}).{% else %}Адрес координатора: <span class="mono">{{ coord_url }}</span>.{% endif %}
+    {% if not has_ts and coord_ip %}Сервер должен быть подключён к вашей сети Tailscale (или добавьте ключ Tailscale в форме, чтобы он подключился сам).{% endif %}</p>
+</div>
+
+<div class="row">
+  <a class="btn primary" href="/workers">К списку серверов</a>
+  <a class="btn" href="/workers/{{ worker_id }}">Открыть карточку сервера</a>
+  <a class="btn" href="/workers/new">Назад к добавлению</a>
+</div>
+{% endblock %}

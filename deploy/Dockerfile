@@ -15,7 +15,8 @@ COPY mock ./mock
 # AGENT_REV нужен только для демонстрации автообновления агентов: даёт «новую сборку» кода агента без изменения исходников
 ARG AGENT_REV=
 RUN if [ -n "$AGENT_REV" ]; then echo "# build revision $AGENT_REV" >> agent/lc_agent/__init__.py; fi
-RUN pip install --no-deps . && useradd --system --uid 10001 --create-home lc
+RUN pip install --no-deps . && useradd --system --uid 10001 --create-home lc \
+ && mkdir -p /home/lc/state && chown lc /home/lc/state
 USER 10001
 CMD ["python", "-m", "lc_coordinator.serve"]
 

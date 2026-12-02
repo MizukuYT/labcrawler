@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import difflib
 import re
 import shlex
 from contextlib import AsyncExitStack
@@ -33,8 +34,28 @@ def _like(q: str) -> str:
     return "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
 
+SORTS = {"new": "сначала новые", "old": "сначала старые", "title": "по названию", "size": "по размеру", "id": "по ID"}
+
+
+def _order(sort: str | None):
+    if sort == "old":
+        return (m.FileRec.downloaded_at.asc().nulls_last(), m.FileRec.id.asc())
+    if sort == "title":
+        return (func.lower(func.coalesce(m.MediaMetadata.title, "")).asc(), m.Item.external_id.asc())
+    if sort == "size":
+        return (m.FileRec.size.desc().nulls_last(), m.FileRec.id.desc())
+    if sort == "id":
+        return (m.Item.external_id.asc(), m.FileRec.id.asc())
+    return (m.FileRec.downloaded_at.desc().nulls_last(), m.FileRec.id.desc())
+
+
+def _duration(md) -> float | None:
+    v = (md.extra or {}).get("duration_s") if md is not None and isinstance(md.extra, dict) else None
+    return float(v) if isinstance(v, (int, float)) and v > 0 else None
+
+
 def list_library(s: Session, *, q: str | None = None, worker: str | None = None, job_id: int | None = None,
-                 limit: int = 50, offset: int = 0) -> tuple[list[dict], int, int]:
+                 limit: int = 50, offset: int = 0, sort: str | None = None) -> tuple[list[dict], int, int]:
     """Скачанные и не удалённые файлы: (строки, всего, суммарный размер). По одному файлу на материал — последний."""
     cond = [m.FileRec.deleted_at.is_(None)]
     if worker:
@@ -55,8 +76,7 @@ def list_library(s: Session, *, q: str | None = None, worker: str | None = None,
     total = s.scalar(select(func.count()).select_from(base.with_only_columns(m.FileRec.id).subquery())) or 0
     sq = base.with_only_columns(m.FileRec.id, m.FileRec.size).subquery()
     size = s.scalar(select(func.coalesce(func.sum(sq.c.size), 0))) or 0          # сумма по подзапросу, а не по таблице (иначе размер умножится на число файлов)
-    rows = s.execute(base.order_by(m.FileRec.downloaded_at.desc().nulls_last(), m.FileRec.id.desc())
-                     .limit(max(1, min(limit, 500))).offset(offset)).all()
+    rows = s.execute(base.order_by(*_order(sort)).limit(max(1, min(limit, 500))).offset(offset)).all()
     out = []
     for f, it, md in rows:
         ext = PurePosixPath(f.storage_path).suffix.lstrip(".").lower()
@@ -64,9 +84,110 @@ def list_library(s: Session, *, q: str | None = None, worker: str | None = None,
             "file_id": f.id, "id": it.external_id, "job_id": it.job_id, "title": (md.title if md else None) or f"ID {it.external_id}",
             "size": f.size, "server": f.server_name, "downloaded_at": f.downloaded_at, "path": f.storage_path,
             "ext": ext, "playable": ext in PLAYABLE, "duplicate_of": f.dedup_of is not None,
-            "replica": f.replica_uri, "source_url": md.source_url if md else None,
+            "replica": f.replica_uri, "source_url": md.source_url if md else None, "duration": _duration(md),
         })
     return out, total, int(size)
+
+
+def server_counts(s: Session, limit: int = 4) -> list[tuple[str, int]]:
+    """Серверы с наибольшим числом файлов в библиотеке (для полок «Сервер …»)."""
+    rows = s.execute(select(m.FileRec.server_name, func.count()).where(m.FileRec.deleted_at.is_(None), m.FileRec.server_name.is_not(None))
+                     .group_by(m.FileRec.server_name).order_by(func.count().desc(), m.FileRec.server_name).limit(limit)).all()
+    return [(n, int(c)) for n, c in rows]
+
+
+def suggestions(s: Session, limit: int = 300) -> list[str]:
+    """Подсказки для поля поиска: названия и ID скачанных материалов, новые первыми (формируются из самой библиотеки)."""
+    rows = s.execute(select(m.MediaMetadata.title, m.Item.external_id)
+                     .select_from(m.FileRec).join(m.Download, m.Download.id == m.FileRec.download_id)
+                     .join(m.Item, m.Item.id == m.Download.item_id)
+                     .outerjoin(m.MediaMetadata, m.MediaMetadata.item_id == m.Item.id)
+                     .where(m.FileRec.deleted_at.is_(None))
+                     .order_by(m.FileRec.downloaded_at.desc().nulls_last(), m.FileRec.id.desc()).limit(limit * 2)).all()
+    out: list[str] = []
+    seen: set[str] = set()
+    for title, ext in rows:
+        for v in ((title or "").strip()[:120], str(ext)):
+            if v and v not in seen:
+                seen.add(v)
+                out.append(v)
+    return out[:limit]
+
+
+def did_you_mean(q: str, pool: list[str], n: int = 5) -> list[str]:
+    """Что пользователь, вероятно, искал: близкие по написанию названия и названия, где встречается начало слова запроса."""
+    ql = q.strip().lower()
+    if not ql:
+        return []
+    low = {v.lower(): v for v in pool}
+    found = [low[k] for k in difflib.get_close_matches(ql, list(low), n=n, cutoff=0.5)]
+    stem = ql[:3]
+    if len(stem) >= 3:
+        found += [v for k, v in low.items() if any(w.startswith(stem) for w in re.split(r"\W+", k)) and v not in found]
+    return found[:n]
+
+
+THUMB_NAME = "thumb.jpg"
+THUMB_MAX = 2 * 1024 * 1024
+
+
+def placeholder_svg(ext_id: int) -> bytes:
+    """Картинка-заглушка вместо кадра (если на сервере нет ffmpeg или он не ответил): цвет зависит от ID, как у обложек."""
+    h1 = (int(ext_id) * 47) % 360
+    h2 = (h1 + 45) % 360
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
+            f'<stop offset="0" stop-color="hsl({h1} 55% 40%)"/><stop offset="1" stop-color="hsl({h2} 60% 20%)"/></linearGradient></defs>'
+            f'<rect width="320" height="180" fill="url(#g)"/><circle cx="160" cy="88" r="30" fill="#fff" fill-opacity=".2"/>'
+            f'<path d="M150 70v36l32-18z" fill="#fff" fill-opacity=".92"/>'
+            f'<text x="12" y="168" fill="#fff" fill-opacity=".8" font-family="sans-serif" font-size="13">ID {int(ext_id)}</text></svg>').encode()
+
+
+async def _read_small(sftp, path: str) -> bytes | None:
+    import asyncssh
+
+    try:
+        size = (await sftp.stat(path)).size or 0
+        if not 0 < size <= THUMB_MAX:
+            return None
+        f = await sftp.open(path, "rb")
+    except (asyncssh.SFTPError, OSError):
+        return None
+    try:
+        data = await f.read(THUMB_MAX + 1, 0)
+    finally:
+        await f.close()
+    return bytes(data) if data and len(data) <= THUMB_MAX else None
+
+
+def _thumb_command(video: PurePosixPath, thumb: PurePosixPath, at: float) -> str:
+    part = shlex.quote(str(thumb) + ".part")
+
+    def one(t: float) -> str:
+        return (f"timeout 25 nice -n 10 ffmpeg -nostdin -v error -y -ss {t:.1f} -i {shlex.quote(str(video))} -frames:v 1 "
+                f"-vf scale=480:-2 -q:v 5 -update 1 -f image2 {part}")
+
+    pick = one(at) if at <= 0 else f"{one(at)} || {one(0)}"
+    return f"command -v ffmpeg >/dev/null 2>&1 && ( {pick} ) && mv -f {part} {shlex.quote(str(thumb))}"
+
+
+async def load_thumb(connector, w: m.Worker, folder: PurePosixPath, video: PurePosixPath, duration: float | None) -> bytes | None:
+    """JPEG-кадр материала. Кадр хранится на самом сервере рядом с видео (общий для обоих координаторов, переживает перезапуск):
+    есть — отдаём, нет — один раз делаем ffmpeg-ом на сервере (если он там есть). None — кадра получить не удалось."""
+    thumb = folder / THUMB_NAME
+    conn = await _connect(connector, w)
+    try:
+        async with conn.start_sftp_client() as sftp:
+            data = await _read_small(sftp, str(thumb))
+        if data is not None:
+            return data
+        at = min(3.0, duration * 0.15) if duration else 1.0
+        r = await conn.run(_thumb_command(video, thumb, at), check=False)
+        if getattr(r, "exit_status", 1) != 0:
+            return None
+        async with conn.start_sftp_client() as sftp:
+            return await _read_small(sftp, str(thumb))
+    finally:
+        conn.close()
 
 
 def get_file(s: Session, file_id: int) -> tuple[m.FileRec, m.Worker, int]:

@@ -1547,6 +1547,44 @@
             }
           }
         }
+      },
+      "post": {
+        "tags": [
+          "workers"
+        ],
+        "summary": "Add Server",
+        "description": "Добавить сервер в реестр (без задания): адрес, SSH, каталог хранения, потоки. Токен регистрации выдаётся один раз\n(если сервер уже зарегистрирован — настройки обновляются, токен не выдаётся).",
+        "operationId": "add_server_api_workers_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServerCfg"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/workers/{worker_id}": {
@@ -1822,6 +1860,106 @@
               "minimum": 0,
               "default": 60.0,
               "title": "Wait S"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workers/{worker_id}/bootstrap": {
+      "get": {
+        "tags": [
+          "workers"
+        ],
+        "summary": "Bootstrap Agent",
+        "description": "Самостоятельная установка агента с удалённого сервера (без входящего SSH). Авторизация — одноразовый токен регистрации.",
+        "operationId": "bootstrap_agent_api_workers__worker_id__bootstrap_get",
+        "parameters": [
+          {
+            "name": "worker_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Worker Id"
+            }
+          },
+          {
+            "name": "coordinator_url",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Coordinator Url"
+            }
+          },
+          {
+            "name": "coordinator_ip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Coordinator Ip"
+            }
+          },
+          {
+            "name": "use_ca",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 1,
+              "title": "Use Ca"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
             }
           }
         ],

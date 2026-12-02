@@ -3,12 +3,15 @@
 {
 	local_certs
 	skip_install_trust
+	default_sni coordinator-tls
 	servers {
 		trusted_proxies static private_ranges
 	}
 }
 
-localhost:443, coordinator-tls:443 {
+# LC_EXTRA_SITE_ADDRS — дополнительные адреса сайта для входа издалека (например, адрес ноутбука в Tailscale):
+# для каждого внутренний УЦ выпускает сертификат, иначе браузер по такому адресу получит ошибку TLS.
+localhost:443, coordinator-tls:443, {$LC_EXTRA_SITE_ADDRS:127.0.0.1:443} {
 	tls internal
 	encode gzip
 	header {

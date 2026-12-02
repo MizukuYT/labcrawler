@@ -9,6 +9,8 @@ x-lan-coordinator: &lan
   networks: [db, backend, frontend]
   environment:
     LC_PUBLIC_URL: https://coordinator-tls:8443
+    LC_COORDINATOR_TS_IP: ${LC_COORDINATOR_TS_IP:-100.80.123.94}   # адрес этого ноутбука в Tailscale: его прописывают серверам из другой сети
+    LC_TAILSCALE_AUTHKEY: ${LC_TAILSCALE_AUTHKEY:-}                # если задан — сайту не нужно каждый раз вводить ключ Tailscale при добавлении сервера по SSH
 
 services:
   coordinator-1: *lan
@@ -17,6 +19,10 @@ services:
     command: ["python", "-m", "lc_coordinator.cli", "bootstrap-demo", "--agents", "0", "--out-dir", "/demo"]
     environment:
       LC_DEMO_PASSWORD: ${LC_DEMO_PASSWORD:-}                  # один пароль для viewer/operator/administrator (пусто — случайные)
+  caddy:
+    environment:
+      # сайт открывается и издалека — с любого устройства в вашей сети Tailscale: https://100.80.123.94:8443 или https://mizukulaptop:8443
+      LC_EXTRA_SITE_ADDRS: ${LC_EXTRA_SITE_ADDRS:-100.80.123.94:443, mizukulaptop:443}
   agent-1: { scale: 0 }
   agent-2: { scale: 0 }
   agent-3: { scale: 0 }

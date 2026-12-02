@@ -1,10 +1,12 @@
 """API воркеров и агентов (раздел 16)."""
 from __future__ import annotations
 
+import hmac
 import uuid
 from datetime import datetime
+from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -17,7 +19,7 @@ from lc_coordinator import models as m
 from lc_coordinator.config import ServerCfg
 from lc_coordinator.db import get_session
 from lc_coordinator.security import (
-    CurrentUser, Role, check_agent_api, issue_enrollment_token, require_role, require_worker,
+    CurrentUser, Role, check_agent_api, issue_enrollment_token, require_role, require_worker, sha256_hex,
 )
 from lc_coordinator.services import balancer, ingest, leasing
 from lc_coordinator.services import forecast as forecastsvc
@@ -306,8 +308,9 @@ async def deploy_agent(worker_id: uuid.UUID, request: Request, wait_s: float = Q
         while asyncio.get_running_loop().time() < end:
             s.expire_all()
             w2 = s.get(m.Worker, worker_id)
-            if w2 and w2.last_heartbeat_at and w2.last_heartbeat_at > started and w2.status == "online":
-                registered = True
+            registered = bool(w2 and w2.last_heartbeat_at and w2.last_heartbeat_at > started and w2.status == "online")
+            s.rollback()
+            if registered:
                 break
             await asyncio.sleep(1.0)
     audit(s, user=user, action="worker.deploy", target_type="worker", target_id=w.id, ip=ip_of(request),
@@ -319,3 +322,40 @@ async def deploy_agent(worker_id: uuid.UUID, request: Request, wait_s: float = Q
     s.commit()
     return {"ok": res.ok, "steps": res.steps, "error": res.error, "build_id": build, "mode": res.mode,
             "registered": registered}
+
+
+@router.get("/{worker_id}/bootstrap")
+def bootstrap_agent(worker_id: uuid.UUID, request: Request, coordinator_url: str | None = None,
+                    coordinator_ip: str | None = None, use_ca: int = 1,
+                    authorization: str | None = Header(None), s: Session = Depends(get_session)):
+    """Самостоятельная установка агента с удалённого сервера (без входящего SSH). Авторизация — одноразовый токен регистрации."""
+    from pathlib import Path
+
+    from lc_common import bundle as agent_bundle
+    from lc_coordinator.services import rollout
+    from lc_coordinator.ssh import deploy, onboard as ob
+
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(401, "нужен одноразовый токен регистрации")
+    token = authorization[7:].strip()
+    w = s.get(m.Worker, worker_id)
+    if not w or not w.enroll_token_hash or not hmac.compare_digest(w.enroll_token_hash, sha256_hex(token)):
+        raise HTTPException(401, "неверный или уже использованный токен регистрации")
+    st = request.app.state.settings
+    url = (coordinator_url or st.public_url or "").strip().rstrip("/")
+    cu = urlparse(url)
+    if cu.scheme not in ("http", "https") or not cu.hostname or any(c in url for c in "\n\r'\"\\"):
+        raise HTTPException(422, "некорректный адрес координатора")
+    ip = (coordinator_ip or "").strip() or None
+    if ip and not ob.IP_RE.match(ip):
+        raise HTTPException(422, "некорректный IP координатора")
+    data, build, _ = rollout.package()
+    try:
+        ca_pem = Path(st.agent_ca_file).read_text(encoding="utf-8") if (use_ca and st.agent_ca_file) else None
+    except OSError as e:
+        raise HTTPException(409, f"не удалось прочитать сертификат УЦ LC_AGENT_CA_FILE ({type(e).__name__})") from None
+    script = deploy.bootstrap_script(
+        bundle=data, build_id=build, coordinator_url=url, agent_name=w.name, enroll_token=token,
+        ca_pem=ca_pem, requirements=tuple(agent_bundle.AGENT_REQUIREMENTS), coordinator_ip=ip)
+    return Response(content=script, media_type="text/x-shellscript; charset=utf-8",
+                    headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})

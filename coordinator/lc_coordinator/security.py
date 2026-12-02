@@ -59,6 +59,9 @@ class Settings:
     trace_sample: float = 1.0                # доля блоков с трассировкой
     otlp_endpoint: str | None = None         # OTLP/HTTP (JSON), например http://collector:4318/v1/traces
     agent_ca_file: str | None = None         # CA-сертификат, который кладётся на сервер при установке агента по SSH
+    ssh_known_hosts_extra: str | None = None # записываемый known_hosts: серверы, добавленные на сайте по логину и паролю
+    coordinator_ts_ip: str | None = None     # адрес координатора в Tailscale (100.x): серверу из другой сети прописывается он
+    tailscale_authkey: str | None = None     # необязательный ключ Tailscale по умолчанию (чтобы не вводить каждый раз в форме)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -77,6 +80,10 @@ class Settings:
         mode = os.environ.get("LC_AGENT_SIGNING", "required")
         if mode not in ("optional", "required"):
             raise ValueError("LC_AGENT_SIGNING должен быть optional или required")
+        ts_key = os.environ.get("LC_TAILSCALE_AUTHKEY")
+        ts_path = os.environ.get("LC_TAILSCALE_AUTHKEY_FILE")
+        if not ts_key and ts_path and os.path.exists(ts_path):
+            ts_key = open(ts_path, encoding="utf-8").read().strip()
         return cls(
             signing_master=(master or "").encode(), signing_mode=mode,
             node_id=os.environ.get("LC_NODE_ID") or f"{os.uname().nodename if hasattr(os, 'uname') else os.environ.get('COMPUTERNAME', 'node')}-{os.getpid()}",
@@ -86,6 +93,9 @@ class Settings:
             ssh_max_session_s=float(os.environ.get("LC_SSH_MAX_SESSION_S", 900)),
             ssh_idle_s=float(os.environ.get("LC_SSH_IDLE_S", 300)),
             ssh_known_hosts=os.environ.get("LC_SSH_KNOWN_HOSTS"),
+            ssh_known_hosts_extra=os.environ.get("LC_SSH_KNOWN_HOSTS_EXTRA") or None,
+            coordinator_ts_ip=os.environ.get("LC_COORDINATOR_TS_IP") or None,
+            tailscale_authkey=(ts_key or "").strip() or None,
             ssh_insecure_hostkeys=os.environ.get("LC_SSH_INSECURE") == "1",
             require_wss=os.environ.get("LC_INSECURE_COOKIES") != "1",
             balancer_cpu_limit=float(os.environ.get("LC_BALANCER_CPU_LIMIT", 90)),

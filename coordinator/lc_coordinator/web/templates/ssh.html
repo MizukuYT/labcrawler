@@ -1,21 +1,57 @@
 {% extends "base.html" %}
-{% block title %}SSH · {{ w.name }} · LabCrawler{% endblock %}
+{% block title %}SSH{% if w %} · {{ w.name }}{% endif %} · LabCrawler{% endblock %}
+
+{# Приглашение bash: user@host:~$ (цвета как в Ubuntu) #}
+{% macro prompt(d) -%}<span class="p-uh">{{ ident }}</span><span class="p-c">:</span><span class="p-dir">{{ d | tilde(home) }}</span><span class="p-c">$</span>{%- endmacro %}
+
 {% block content %}
-<h1>Команда на сервере {{ w.name }}</h1>
-<p><a href="/workers/{{ w.id }}">← сервер</a></p>
-<div class="card">
-  <p class="muted">Соединение устанавливает сервер координатора; ключ браузеру не передаётся. Команда выполняется одной строкой
-  (не дольше {{ run_timeout }} с), результат показывается ниже. Каждая команда записывается в журнал аудита. Опасные команды
-  (удаление корня, перезагрузка, sudo, чтение ключей и т.п.) блокируются политикой. Доступно только администратору.</p>
-  <form method="post" action="/ui/ssh/{{ w.id }}/run" autocomplete="off"><input type="hidden" name="_csrf" value="{{ csrf }}">
-    <label for="cmd">Команда</label>
-    <input id="cmd" name="command" size="70" maxlength="1000" required spellcheck="false" autocapitalize="off" value="{{ command or '' }}" placeholder="например: df -h /data/videos">
-    <div class="row"><button class="primary" type="submit">Выполнить</button></div>
-  </form>
-  {% if error %}<p class="alert">{{ error }}</p>{% endif %}
-  {% if output is not none %}
-  <h3>Результат{% if exit_status is not none %} <span class="muted">(код выхода {{ exit_status }})</span>{% endif %}</h3>
-  <pre class="term">{{ output }}</pre>
-  {% endif %}
-</div>
+<h1>Серверы</h1>
+{% include "_server_tabs.html" %}
+<p class="lead">Командная строка рабочего сервера прямо в браузере. Соединение открывает координатор и только по кнопке «Подключиться» — ключ браузеру не передаётся,
+открытие страницы ни к одному серверу не подключается. Каждая команда проверяется политикой (опасные блокируются) и записывается в аудит.</p>
+{% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+{% if notice and not connected %}<p class="alert-info" role="status">{{ notice }}</p>{% endif %}
+
+<form method="post" action="/ui/ssh/connect" class="inline card ssh-pick"><input type="hidden" name="_csrf" value="{{ csrf }}">
+  <div><label for="sw">Сервер</label>
+    <select id="sw" name="worker" required{% if not servers %} disabled{% endif %}>
+      {% for x in servers %}<option value="{{ x.id }}"{% if w and w.id|string == x.id %} selected{% endif %}>{{ x.name }} · {{ x.host }}</option>
+      {% else %}<option value="">серверов нет</option>{% endfor %}
+    </select></div>
+  <div><button class="primary" type="submit"{% if not servers %} disabled{% endif %}>&gt;_ {% if connected %}Переподключиться{% else %}Подключиться по SSH{% endif %}</button></div>
+</form>
+
+{% if connected %}
+<form method="post" action="/ui/ssh/{{ w.id }}/run" autocomplete="off" class="termwin" aria-label="Консоль {{ w.name }}">
+  <input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="state" value="{{ state }}">
+  <button type="submit" name="quick" value="" class="sr" tabindex="-1">Выполнить</button>
+  <div class="term-title">
+    <span class="dot ok" title="сеанс открыт"></span>
+    <span class="ttl">{{ ident }}: {{ cwd | tilde(home) }}</span>
+    <span class="info">{{ w.name }}</span>
+  </div>
+  <label class="termbox" for="cmd">
+    <span class="termscreen"><span class="t-dim">Подключено к {{ w.name }} ({{ ident }}){% if system %} · {{ system }}{% endif %}
+</span>{% for h in hist %}<span class="t-entry">{{ prompt(h.cwd) }} {{ h.cmd }}
+{% if h.out %}<span class="{{ 't-err' if h.bad else 't-out' }}">{{ h.out }}
+</span>{% endif %}</span>{% endfor %}<span class="t-input"><span class="t-ps">{{ prompt(cwd) }}</span><input id="cmd" name="command" list="ssh-used" maxlength="1000" spellcheck="false" autocapitalize="off" autocomplete="off" autofocus aria-label="Команда"><datalist id="ssh-used">{% for c in used %}<option value="{{ c }}">{% endfor %}</datalist></span></span>
+  </label>
+  <div class="term-tools">
+    {% for c in quick %}<button type="submit" name="quick" value="{{ c }}" title="Выполнить: {{ c }}">{{ c }}</button>{% endfor %}
+    <button type="submit" formaction="/ui/ssh/{{ w.id }}/disconnect" class="danger" title="Закрыть сеанс (как команда exit)">exit</button>
+    <span class="t-hint">Enter — выполнить · clear — очистить · exit — выйти · сеанс закроется через {{ idle_min }} мин простоя</span>
+  </div>
+</form>
+<p class="muted small">Каждая команда — не дольше {{ run_timeout }} с, каталог запоминается между командами. Интерактивные программы (top, vim, nano) не поддерживаются.
+  Не обновляйте страницу клавишей F5: браузер отправит последнюю команду ещё раз.</p>
+{% elif w %}
+<section class="card ssh-idle">
+  <p><span class="dot"></span> <strong>Не подключено</strong> — сервер {{ w.name }} ({{ w.host }}).</p>
+  <p class="muted">Нажмите «Подключиться по SSH» выше, чтобы открыть консоль. До этого момента соединение с сервером не устанавливается.</p>
+</section>
+{% else %}
+<section class="card ssh-idle">
+  <p><span class="dot"></span> <strong>Не подключено.</strong> Выберите сервер в списке и нажмите «Подключиться по SSH».</p>
+</section>
+{% endif %}
 {% endblock %}

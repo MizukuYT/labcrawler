@@ -1,0 +1,4 @@
+<nav class="tabs" aria-label="Разделы серверов">
+  <a href="/workers"{% if tab == 'overview' %} class="active" aria-current="page"{% endif %}>Серверы</a>
+  {% if user.role >= Role.administrator %}<a href="/ssh"{% if tab == 'ssh' %} class="active" aria-current="page"{% endif %}>SSH-консоль</a>{% endif %}
+</nav>

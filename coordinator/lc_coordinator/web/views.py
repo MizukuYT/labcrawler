@@ -10,9 +10,10 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 from pydantic import BaseModel, ValidationError
@@ -30,6 +31,7 @@ from lc_coordinator.services import jobs as svc
 from lc_coordinator.services import library as libsvc
 from lc_coordinator.services import viewmodels as vm
 from lc_coordinator.services.audit import audit
+from lc_coordinator.web import sshconsole as sshc
 
 BASE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(BASE / "templates"))
@@ -80,9 +82,18 @@ def dt_h(v: Any) -> str:
     return "—" if not v else v.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
+def clock_h(sec: Any) -> str:
+    """Длительность как у видеоплеера: 4:07 или 1:02:33."""
+    if sec is None:
+        return ""
+    h, r = divmod(int(sec), 3600)
+    mi, s = divmod(r, 60)
+    return f"{h}:{mi:02d}:{s:02d}" if h else f"{mi}:{s:02d}"
+
+
 from lc_coordinator.web.labels import reason, ru  # noqa: E402
 
-for _n, _f in dict(bytes_h=bytes_h, rate_h=rate_h, dur_h=dur_h, ago_h=ago_h, num_h=num_h, dt_h=dt_h, ru=ru,
+for _n, _f in dict(bytes_h=bytes_h, rate_h=rate_h, dur_h=dur_h, ago_h=ago_h, num_h=num_h, dt_h=dt_h, clock_h=clock_h, ru=ru,
                    reason=reason).items():
     templates.env.filters[_n] = _f
 
@@ -168,6 +179,18 @@ def confirm_url(request: Request, action: str, text: str, yes: str = "Да, вы
 
 
 templates.env.globals["confirm_url"] = confirm_url
+
+
+def _static_version() -> int:
+    """Версия стилей для адреса app.css?v=…: меняется при каждой сборке/правке файла, поэтому браузер не держит старую копию."""
+    try:
+        return int((BASE / "static" / "app.css").stat().st_mtime)
+    except OSError:
+        return 0
+
+
+templates.env.globals["static_v"] = _static_version()
+templates.env.filters["tilde"] = sshc.tilde
 
 
 def live_ctx(request: Request, path: str, live: str | None, interval: int = 4) -> dict:
@@ -309,14 +332,28 @@ def f_dashboard(request: Request, job: str | None = None, user: CurrentUser = De
 # ----------------------------------------------------------------- серверы
 
 @router.get("/workers", response_class=HTMLResponse)
-def workers_page(request: Request, live: str | None = None, user: CurrentUser = Depends(web_user), s: Session = Depends(get_session)):
-    body = frag(request, "f_workers.html", user, workers=vm.workers_vm(s, None))
-    return render(request, "workers.html", user, page="workers", frag=body, **live_ctx(request, "/workers", live))
+def workers_page(request: Request, live: str | None = None, open: str | None = None, user: CurrentUser = Depends(web_user),
+                 s: Session = Depends(get_session)):
+    """Карточки серверов компактные; полные показатели раскрываются ссылкой «Подробнее» (?open=<id>) или «Развернуть все» (?open=all).
+    Раскрытие хранится в адресе, поэтому автообновление страницы его не сбрасывает."""
+    ws = vm.workers_vm(s, None)
+    opened = {x for x in (open or "").split(",") if x}
+    body = frag(request, "f_workers.html", user, workers=ws, open_all="all" in opened, open_ids=opened, toggle=True)
+    summary = {"total": len(ws), "online": sum(1 for w in ws if w["status"] == "online"),
+               "downloads": sum(w["active_downloads"] for w in ws if w["status"] == "online"),
+               "speed": sum(w["download_bps"] or 0 for w in ws if w["status"] == "online")}
+    path = "/workers" + (f"?open={quote(','.join(sorted(opened)), safe=',')}" if opened else "")
+    return render(request, "workers.html", user, page="workers", frag=body, servers=ws, summary=summary, tab="overview",
+                  all_open="all" in opened, **live_ctx(request, path, live))
 
 
 @router.get("/workers/new", response_class=HTMLResponse)
-def worker_new_page(request: Request, user: CurrentUser = Depends(need(Role.administrator))):
-    return render(request, "worker_new.html", user, page="workers")
+def worker_new_page(request: Request, user: CurrentUser = Depends(need(Role.administrator)), s: Session = Depends(get_session)):
+    servers = [{"id": str(x.id), "name": x.name, "host": x.host, "status": x.status}
+               for x in s.scalars(select(m.Worker).order_by(m.Worker.name))]
+    st = request.app.state.settings
+    return render(request, "worker_new.html", user, page="workers", tab="overview",
+                  ts_default=st.coordinator_ts_ip or "", has_default_ts=bool(st.tailscale_authkey), servers=servers)
 
 
 @router.get("/ui/f/workers", response_class=HTMLResponse)
@@ -349,65 +386,253 @@ SSH_RUN_TIMEOUT_S = 30
 SSH_OUTPUT_MAX = 20000
 
 
-@router.get("/ssh/{worker_id}", response_class=HTMLResponse)
-def ssh_page(request: Request, worker_id: uuid.UUID, user: CurrentUser = Depends(need(Role.administrator)),
-             s: Session = Depends(get_session)):
+def _ssh_target(w: m.Worker):
+    from lc_coordinator.ssh.gateway import SshTarget
+
+    return SshTarget(host=w.host, port=w.ssh_port, user=w.ssh_user or "", name=w.name,
+                     key_ref=w.ssh_key_ref if w.auth_method == "key" else None,
+                     password_ref=w.ssh_key_ref if w.auth_method == "password_ref" else None)
+
+
+def _ssh_page(request: Request, user: CurrentUser, s: Session, w: m.Worker | None, st: dict | None = None, *,
+              error: str | None = None, notice: str | None = None, status: int = 200) -> HTMLResponse:
+    """Страница консоли: список серверов для выпадающего списка и (если есть сеанс) подписанное состояние для формы."""
+    settings = request.app.state.settings
+    servers = [{"id": str(x.id), "name": x.name, "host": x.host} for x in s.scalars(select(m.Worker).order_by(m.Worker.name))]
+    ctx: dict[str, Any] = dict(w=w, servers=servers, page="workers", tab="ssh", error=error, notice=notice, quick=sshc.QUICK,
+                               run_timeout=SSH_RUN_TIMEOUT_S, idle_min=round(settings.ssh_idle_s / 60), connected=st is not None,
+                               max_min=round(settings.ssh_max_session_s / 60))
+    if st is not None:
+        ctx.update(state=sshc.pack(settings.session_secret, st), hist=st["h"], cwd=st["cwd"], home=st.get("home") or "", ident=st["id"],
+                   system=st["sys"], used=sorted({h["cmd"] for h in st["h"] if h.get("cmd")})[-30:])
+    resp = render(request, "ssh.html", user, **ctx)
+    resp.status_code = status
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+def _ssh_worker(s: Session, worker_id: uuid.UUID) -> m.Worker:
     w = s.get(m.Worker, worker_id)
     if not w:
         raise HTTPException(404, "сервер не найден")
-    return render(request, "ssh.html", user, w=w, page="workers", run_timeout=SSH_RUN_TIMEOUT_S, command="", output=None,
-                  exit_status=None, error=None)
+    return w
+
+
+def _ssh_state(request: Request, user: CurrentUser, w: m.Worker, token: str) -> tuple[dict | None, str | None, dict | None]:
+    """(действующее состояние, причина отказа, расшифрованное состояние). Подпись, пользователь и сервер проверяются."""
+    settings = request.app.state.settings
+    raw = sshc.unpack(settings.session_secret, token)
+    st, why = sshc.check_state(raw, uid=user.id, worker=str(w.id), max_session_s=settings.ssh_max_session_s,
+                               idle_s=settings.ssh_idle_s)
+    return st, why, raw
+
+
+def _ssh_pool(request: Request) -> sshc.ConnPool:
+    """Пул открытых соединений консоли этого координатора (заодно закрывает простаивающие)."""
+    st = request.app.state
+    pool = getattr(st, "ssh_pool", None)
+    if pool is None:
+        pool = st.ssh_pool = sshc.ConnPool()
+    pool.sweep(st.settings.ssh_idle_s)
+    return pool
+
+
+def _ssh_close_audit(s: Session, user: CurrentUser, w: m.Worker, raw: dict | None, reason: str, ip: str | None,
+                     request: Request | None = None) -> None:
+    if request is not None and raw and raw.get("sid"):
+        _ssh_pool(request).drop(str(raw["sid"]))
+    if raw and raw.get("u") == user.id and raw.get("w") == str(w.id):
+        audit(s, user=user, action="ssh.close", target_type="worker", target_id=w.id, ip=ip,
+              details={"session": str(raw.get("sid", ""))[:16], "reason": reason,
+                       "duration_s": round(max(0.0, time.time() - float(raw.get("t0", time.time()))), 1)})
+        s.commit()
+
+
+@router.get("/ssh", response_class=HTMLResponse)
+def ssh_index(request: Request, w: str | None = None, user: CurrentUser = Depends(need(Role.administrator)),
+              s: Session = Depends(get_session)):
+    """Консоль SSH: выбор сервера в выпадающем списке. Страница сама ни к одному серверу не подключается."""
+    wid = opt_uuid(w, "w")
+    if wid is not None:
+        return RedirectResponse(f"/ssh/{wid}", status_code=303)
+    return _ssh_page(request, user, s, None)
+
+
+@router.get("/ssh/{worker_id}", response_class=HTMLResponse)
+def ssh_page(request: Request, worker_id: uuid.UUID, user: CurrentUser = Depends(need(Role.administrator)),
+             s: Session = Depends(get_session)):
+    return _ssh_page(request, user, s, _ssh_worker(s, worker_id))
+
+
+class SshConnectReq(BaseModel):
+    worker: str = ""
+
+
+async def _ssh_connect(request: Request, user: CurrentUser, s: Session, w: m.Worker) -> HTMLResponse:
+    import asyncio
+
+    from lc_coordinator.ssh.gateway import GatewayError
+
+    ip, sid = _ip(request), uuid.uuid4().hex[:12]
+    settings = request.app.state.settings
+    try:
+        conn = await request.app.state.ssh_connector.connect(_ssh_target(w))
+        try:
+            r = await asyncio.wait_for(conn.run(sshc.PROBE, check=False), timeout=SSH_RUN_TIMEOUT_S)
+        except BaseException:
+            conn.close()
+            raise
+        _ssh_pool(request).put(sid, conn)          # соединение остаётся открытым: первая команда выполнится сразу
+    except (GatewayError, asyncio.TimeoutError) as e:
+        why = str(e) if isinstance(e, GatewayError) else f"сервер не ответил за {SSH_RUN_TIMEOUT_S} с"
+        audit(s, user=user, action="ssh.open_failed", target_type="worker", target_id=w.id, ip=ip,
+              details={"session": sid, "error": why[:200]})
+        s.commit()
+        return _ssh_page(request, user, s, w, error=f"Не удалось подключиться к {w.name}: {why}", status=502)
+    ident, cwd, system = sshc.probe_info(getattr(r, "stdout", "") or "", w.ssh_user or "", w.host)
+    audit(s, user=user, action="ssh.open", target_type="worker", target_id=w.id, ip=ip,
+          details={"session": sid, "server": w.name, "max_session_s": settings.ssh_max_session_s, "idle_s": settings.ssh_idle_s})
+    s.commit()
+    st = sshc.new_state(uid=user.id, worker=str(w.id), sid=sid, ident=ident, cwd=cwd, system=system)
+    return _ssh_page(request, user, s, w, st, notice=f"Подключено к {w.name}.")
+
+
+@router.post("/ui/ssh/connect", response_class=HTMLResponse)
+async def ssh_connect_picked(req: SshConnectReq, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
+                             s: Session = Depends(get_session)):
+    """Кнопка «Подключиться» рядом с выпадающим списком серверов."""
+    wid = opt_uuid(req.worker, "worker")
+    if wid is None:
+        return _ssh_page(request, user, s, None, error="Выберите сервер в списке.", status=422)
+    return await _ssh_connect(request, user, s, _ssh_worker(s, wid))
+
+
+@router.post("/ui/ssh/{worker_id}/connect", response_class=HTMLResponse)
+async def ssh_connect(worker_id: uuid.UUID, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
+                      s: Session = Depends(get_session)):
+    """Открыть SSH-сеанс с сервером. Только по этой кнопке: ни одна страница сайта сама к серверам не подключается."""
+    return await _ssh_connect(request, user, s, _ssh_worker(s, worker_id))
 
 
 class SshRunReq(BaseModel):
-    command: str = ""
+    command: str = ""            # строка из поля ввода
+    quick: str = ""              # или кнопка быстрой команды
+    state: str = ""              # подписанное состояние сеанса (скрытое поле формы)
 
 
 @router.post("/ui/ssh/{worker_id}/run", response_class=HTMLResponse)
 async def ssh_run(worker_id: uuid.UUID, req: SshRunReq, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
                   s: Session = Depends(get_session)):
-    """Выполнить одну команду на сервере через серверную часть координатора: политика, аудит, ограничение времени и объёма."""
+    """Выполнить команду в открытом сеансе через серверную часть координатора: политика, аудит, ограничение времени и объёма."""
     import asyncio
 
+    import asyncssh
+
     from lc_common.logging import mask_secrets
-    from lc_coordinator.ssh.gateway import GatewayError, SshTarget
+    from lc_coordinator.ssh.gateway import GatewayError
     from lc_coordinator.ssh.policy import CommandPolicy
 
-    w = s.get(m.Worker, worker_id)
-    if not w:
-        raise HTTPException(404, "сервер не найден")
-    line, ip = req.command.strip(), _ip(request)
-    out, code, err = None, None, None
+    w = _ssh_worker(s, worker_id)
+    ip = _ip(request)
+    st, why, raw = _ssh_state(request, user, w, req.state)
+    if st is None:
+        if why in ("max_session", "idle_timeout"):
+            _ssh_close_audit(s, user, w, raw, why, ip, request)
+        msg = sshc.REASONS.get(why or "bad", "") if req.state else "Сначала нажмите «Подключиться»."
+        return _ssh_page(request, user, s, w, error=msg)
+    line = (req.quick or req.command).strip()
+    sid, cwd = st["sid"], st["cwd"]
+    err: str | None = None
+    entry: dict[str, Any] | None = None
     decision = CommandPolicy().check(line)
-    if not line:
-        err = "введите команду"
+    if line in ("exit", "logout"):                    # как в настоящей оболочке: выход закрывает сеанс
+        _ssh_close_audit(s, user, w, raw, "client_closed", ip, request)
+        return _ok("Сеанс SSH завершён", redirect=f"/ssh/{w.id}")
+    if line in ("clear", "cls"):                      # очистка экрана выполняется на сайте, на сервер не ходим
+        st["h"] = []
+    elif not line:                                    # пустой Enter: просто новое приглашение
+        entry = {"cwd": cwd, "cmd": "", "out": "", "rc": None}
+    elif "\n" in line or "\r" in line:
+        err = "Команда должна быть в одной строке."
     elif not decision.allowed:
         audit(s, user=user, action="ssh.command_denied", target_type="worker", target_id=w.id, ip=ip,
-              details=mask_secrets({"command": line[:500], "rule": decision.rule}))
+              details=mask_secrets({"session": sid, "command": line[:500], "rule": decision.rule}))
         s.commit()
         err = f"команда заблокирована политикой: {decision.message}"
+        entry = {"cwd": cwd, "cmd": line[:1000], "out": err, "rc": None, "bad": True}
     else:
         audit(s, user=user, action="ssh.command", target_type="worker", target_id=w.id, ip=ip,
-              details=mask_secrets({"command": line[:500], "rule": decision.rule}))
+              details=mask_secrets({"session": sid, "command": line[:500], "rule": decision.rule}))
         s.commit()
-        target = SshTarget(host=w.host, port=w.ssh_port, user=w.ssh_user or "", name=w.name,
-                           key_ref=w.ssh_key_ref if w.auth_method == "key" else None,
-                           password_ref=w.ssh_key_ref if w.auth_method == "password_ref" else None)
+        pool = _ssh_pool(request)
+
+        async def run_on(conn):
+            return await asyncio.wait_for(conn.run(sshc.wrap_command(cwd, line), check=False, stderr=asyncssh.STDOUT),
+                                          timeout=SSH_RUN_TIMEOUT_S)
+
         try:
-            conn = await request.app.state.ssh_connector.connect(target)
-            try:
-                r = await asyncio.wait_for(conn.run(line, check=False), timeout=SSH_RUN_TIMEOUT_S)
-                text = f"{r.stdout or ''}{r.stderr or ''}"
-                out = (text[:SSH_OUTPUT_MAX] + ("\n… вывод обрезан" if len(text) > SSH_OUTPUT_MAX else "")) or "(пустой вывод)"
-                code = r.exit_status
-            finally:
-                conn.close()
+            conn = pool.take(sid)                     # соединение сеанса уже открыто на этом координаторе — без нового рукопожатия
+            r = None
+            if conn is not None:
+                try:
+                    r = await run_on(conn)
+                except asyncio.TimeoutError:          # команда идёт слишком долго: соединение закрываем, повторять нельзя
+                    sshc._close(conn)
+                    raise
+                except (asyncssh.ChannelOpenError, asyncssh.DisconnectError, ConnectionError):
+                    sshc._close(conn)                 # соединение умерло, пока простаивало (сервер перезагрузили, сеть): откроем новое
+                    conn = None
+            if conn is None:
+                conn = await request.app.state.ssh_connector.connect(_ssh_target(w))
+                try:
+                    r = await run_on(conn)
+                except BaseException:
+                    sshc._close(conn)
+                    raise
+            pool.put(sid, conn)
+            text, new_cwd, rc = sshc.parse_output(f"{r.stdout or ''}{getattr(r, 'stderr', '') or ''}")
+            text = sshc.tidy_output(text.rstrip("\n"))
+            out = text[:SSH_OUTPUT_MAX] + ("\n… вывод обрезан" if len(text) > SSH_OUTPUT_MAX else "")    # пусто — как в bash: ничего не печатаем
+            entry = {"cwd": cwd, "cmd": line[:1000], "out": out, "rc": rc if rc is not None else r.exit_status}
+            st["cwd"] = new_cwd or cwd
         except GatewayError as e:
             err = str(e)
         except asyncio.TimeoutError:
             err = f"команда не завершилась за {SSH_RUN_TIMEOUT_S} с и прервана"
-    return render(request, "ssh.html", user, w=w, page="workers", run_timeout=SSH_RUN_TIMEOUT_S, command=line, output=out,
-                  exit_status=code, error=err)
+            entry = {"cwd": cwd, "cmd": line[:1000], "out": err, "rc": None, "bad": True}
+        except (asyncssh.Error, OSError) as e:
+            err = f"соединение с сервером оборвалось ({type(e).__name__}) — повторите команду"
+            entry = {"cwd": cwd, "cmd": line[:1000], "out": err, "rc": None, "bad": True}
+    if entry is not None:
+        st["h"] = sshc.trim_history(st["h"] + [entry])
+    st["t"] = time.time()
+    return _ssh_page(request, user, s, w, st, error=err)
+
+
+class SshStateReq(BaseModel):
+    state: str = ""
+
+
+@router.post("/ui/ssh/{worker_id}/clear", response_class=HTMLResponse)
+def ssh_clear(worker_id: uuid.UUID, req: SshStateReq, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
+              s: Session = Depends(get_session)):
+    """Очистить экран консоли (сеанс остаётся открытым)."""
+    w = _ssh_worker(s, worker_id)
+    st, why, _ = _ssh_state(request, user, w, req.state)
+    if st is None:
+        return _ssh_page(request, user, s, w, error=sshc.REASONS.get(why or "bad", ""))
+    st["h"], st["t"] = [], time.time()
+    return _ssh_page(request, user, s, w, st)
+
+
+@router.post("/ui/ssh/{worker_id}/disconnect")
+def ssh_disconnect(worker_id: uuid.UUID, req: SshStateReq, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
+                   s: Session = Depends(get_session)):
+    """Завершить сеанс по кнопке «Отключиться» (в аудит попадает длительность)."""
+    w = _ssh_worker(s, worker_id)
+    _, _, raw = _ssh_state(request, user, w, req.state)
+    _ssh_close_audit(s, user, w, raw, "client_closed", _ip(request), request)
+    return _ok("Сеанс SSH завершён", redirect=f"/ssh/{w.id}")
 
 
 # ----------------------------------------------------------------- задания
@@ -668,19 +893,76 @@ def ui_action(job_id: int, action: str, request: Request, user: CurrentUser = De
 
 # ----------------------------------------------------------------- библиотека (скачанные файлы)
 
-LIB_PER_PAGE = 50
+LIB_PER_PAGE = 24
+SHELF_SIZE = 12                 # карточек на одной полке-карусели
+THUMB_RETRY_S = 600             # после неудачи кадр для этого файла заново не запрашиваем 10 минут
 
 
 @router.get("/library", response_class=HTMLResponse)
 def library_page(request: Request, q: str | None = None, worker: str | None = None, job: str | None = None,
-                 page_no: int = Query(1, ge=1), user: CurrentUser = Depends(web_user), s: Session = Depends(get_session)):
+                 sort: str | None = None, page_no: int = Query(1, ge=1), user: CurrentUser = Depends(web_user),
+                 s: Session = Depends(get_session)):
+    sort = sort if sort in libsvc.SORTS else None
     rows, total, size = libsvc.list_library(s, q=q or None, worker=worker or None, job_id=opt_int(job, "job"),
-                                            limit=LIB_PER_PAGE, offset=(page_no - 1) * LIB_PER_PAGE)
+                                            limit=LIB_PER_PAGE, offset=(page_no - 1) * LIB_PER_PAGE, sort=sort)
     workers = [w.name for w in s.scalars(select(m.Worker).order_by(m.Worker.name))]
-    qs = "&".join(f"{k}={v}" for k, v in dict(q=q, worker=worker, job=job).items() if v not in (None, ""))
+    qs = urlencode({k: v for k, v in dict(q=q, worker=worker, job=job, sort=sort).items() if v not in (None, "")})
+    filtered = bool(q or worker or job)
+    # витрина «как на YouTube»: полки с каруселями показываем, пока нет поиска и фильтров
+    shelves = []
+    if not filtered and page_no == 1 and sort is None and total:
+        recent, _, _ = libsvc.list_library(s, limit=SHELF_SIZE)
+        shelves.append({"id": "recent", "title": "Недавно скачанные", "rows": recent, "more": None})
+        for name, count in libsvc.server_counts(s):
+            part, _, _ = libsvc.list_library(s, worker=name, limit=SHELF_SIZE)
+            shelves.append({"id": f"srv-{len(shelves)}", "title": f"Сервер {name}", "rows": part,
+                            "more": f"/library?worker={quote(name)}" if count > SHELF_SIZE else None})
+    pool = libsvc.suggestions(s)
     return render(request, "library.html", user, rows=rows, total=total, size=size, page_no=page_no, per=LIB_PER_PAGE,
-                  workers=workers, jobs=jobs_list(s), qs=qs, f=dict(q=q or "", worker=worker or "", job=job or ""),
-                  page="library")
+                  workers=workers, jobs=jobs_list(s), qs=qs, filtered=filtered, shelves=shelves, suggest=pool, sorts=libsvc.SORTS,
+                  maybe=libsvc.did_you_mean(q, pool) if q and not total else [],
+                  f=dict(q=q or "", worker=worker or "", job=job or "", sort=sort or "new"), page="library")
+
+
+@router.get("/library/file/{file_id}/thumb")
+async def library_thumb(file_id: int, request: Request, user: CurrentUser = Depends(web_user), s: Session = Depends(get_session)):
+    """Превью-кадр для плитки библиотеки. Нет кадра (нет ffmpeg на сервере, сервер выключен) — цветная заглушка, а не ошибка."""
+    import asyncio
+
+    def fallback(ext_id: int) -> Response:
+        return Response(libsvc.placeholder_svg(ext_id), media_type="image/svg+xml",
+                        headers={"Cache-Control": "private, max-age=120", "X-Content-Type-Options": "nosniff",
+                                 "Content-Security-Policy": "default-src 'none'"})
+
+    try:
+        f, w, ext_id = libsvc.get_file(s, file_id)
+    except svc.JobError as e:
+        return _lib_error(e)
+    try:
+        folder, path = libsvc.safe_paths(f, w, ext_id)
+    except svc.JobError:
+        return fallback(ext_id)
+    duration = libsvc._duration(s.scalar(select(m.MediaMetadata).join(m.Item, m.Item.id == m.MediaMetadata.item_id)
+                                         .where(m.Item.external_id == ext_id).limit(1)))
+    s.expunge_all()
+    s.rollback()                        # не держим соединение с БД, пока ходим на сервер
+    st = request.app.state
+    failed = getattr(st, "thumb_failed", None)
+    if failed is None:
+        failed = st.thumb_failed = {}
+        st.thumb_slots = asyncio.Semaphore(4)           # не больше четырёх одновременных обращений к серверам за кадрами
+    if time.monotonic() - failed.get(file_id, -1e9) < THUMB_RETRY_S:
+        return fallback(ext_id)
+    try:
+        async with st.thumb_slots:
+            data = await asyncio.wait_for(libsvc.load_thumb(st.ssh_connector, w, folder, path, duration), timeout=45)
+    except (svc.JobError, asyncio.TimeoutError, OSError):
+        data = None
+    if data is None:
+        failed[file_id] = time.monotonic()
+        return fallback(ext_id)
+    failed.pop(file_id, None)
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
 
 
 def _lib_error(e: svc.JobError) -> JSONResponse:

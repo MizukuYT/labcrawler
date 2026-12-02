@@ -1,45 +1,101 @@
 {% from "_macros.html" import act with context %}
-<article class="card" data-worker="{{ w.name }}">
-  <div class="row">
-    <strong><a href="/workers/{{ w.id }}">{{ w.name }}</a></strong>
-    <span class="badge {{ w.status }}" title="код: {{ w.status }}">{{ w.status | ru }}</span>
-    {% if w.lease_denied %}<span class="badge retry_wait" title="выдача новых блоков приостановлена (код: {{ w.lease_denied }})">блоки не выдаются: {{ w.lease_denied | ru }}</span>{% endif %}
-    {% if user.role >= Role.administrator and w.status != 'online' %}{{ act('/ui/workers/' ~ (w.id) ~ '/deploy', 'Подключить агента', cls='primary', title='Подключиться по SSH, установить и запустить агента') }}{% endif %}
+{% set online = w.status == 'online' %}
+{% set ram_pct = ((w.ram_used / w.ram_total * 100) if w.ram_total and w.ram_used is not none else none) %}
+{% set disk_pct = (((w.disk_total - w.disk_free) / w.disk_total * 100) if w.disk_total and w.disk_free is not none else none) %}
+<article class="card srv{% if expand %} open{% endif %}" data-worker="{{ w.name }}">
+  <header class="srv-head">
+    <div class="srv-title">
+      <span class="dot {{ 'ok' if online else 'off' }}" aria-hidden="true"></span>
+      <strong><a href="/workers/{{ w.id }}">{{ w.name }}</a></strong>
+      <span class="badge {{ w.status }}" title="код: {{ w.status }}">{{ w.status | ru }}</span>
+      {% if w.lease_denied %}<span class="badge retry_wait" title="выдача новых блоков приостановлена (код: {{ w.lease_denied }})">блоки не выдаются: {{ w.lease_denied | ru }}</span>{% endif %}
+    </div>
+    {% if user.role >= Role.administrator %}
+    <div class="srv-acts">
+      {% if not online %}{{ act('/ui/workers/' ~ (w.id) ~ '/deploy', 'Подключить агента', cls='primary', title='Подключиться по SSH, установить и запустить агента') }}{% endif %}
+      {{ act('/ui/ssh/' ~ (w.id) ~ '/connect', '>_ SSH', title='Открыть SSH-консоль этого сервера (подключение — по нажатию)') }}
+    </div>
+    {% endif %}
+  </header>
+  <p class="srv-addr"><span class="mono">{{ w.addr or w.host }}</span>{% if w.hostname %} <span class="muted">({{ w.hostname }})</span>{% endif %}<span class="sep">·</span>связь: {{ w.heartbeat_age | ago_h }}</p>
+
+  <div class="tiles">
+    <div class="tile">
+      <div class="t-k">Процессор</div>
+      <div class="t-v">{% if online and w.cpu is not none %}{{ w.cpu | num_h(0) }}<small>%</small>{% else %}—{% endif %}</div>
+      {% if online and w.cpu is not none %}<meter min="0" max="100" low="60" high="85" optimum="0" value="{{ w.cpu }}">{{ w.cpu | num_h(1) }} %</meter>{% endif %}
+      <div class="t-s">{% if online %}нагрузка {{ w.load1 | num_h(2) }}{% else %}&nbsp;{% endif %}</div>
+    </div>
+    <div class="tile">
+      <div class="t-k">Память</div>
+      <div class="t-v">{% if online and ram_pct is not none %}{{ ram_pct | num_h(0) }}<small>%</small>{% else %}—{% endif %}</div>
+      {% if online and ram_pct is not none %}<meter min="0" max="100" low="70" high="90" optimum="0" value="{{ ram_pct | round(1) }}">{{ ram_pct | round(0) }} %</meter>{% endif %}
+      <div class="t-s">{% if online %}{{ w.ram_used | bytes_h }} из {{ w.ram_total | bytes_h }}{% else %}&nbsp;{% endif %}</div>
+    </div>
+    <div class="tile">
+      <div class="t-k">Диск</div>
+      <div class="t-v">{% if online and w.disk_free is not none %}{{ w.disk_free | bytes_h }}{% else %}—{% endif %}</div>
+      {% if online and disk_pct is not none %}<meter min="0" max="100" low="80" high="92" optimum="0" value="{{ disk_pct | round(1) }}">{{ disk_pct | round(0) }} %</meter>{% endif %}
+      <div class="t-s">{% if online %}свободно из {{ w.disk_total | bytes_h }}{% else %}&nbsp;{% endif %}</div>
+    </div>
+    <div class="tile">
+      <div class="t-k">Загрузки</div>
+      <div class="t-v">{% if online %}{{ w.download_bps | rate_h }}{% else %}—{% endif %}</div>
+      <div class="t-s">{% if online %}активных: {{ w.active_downloads }}{% else %}(данные устарели: нет связи){% endif %}</div>
+    </div>
   </div>
-  <dl class="kv">
-    <dt>Адрес</dt><dd>{{ w.addr or w.host }}{% if w.hostname %} <span class="muted">({{ w.hostname }})</span>{% endif %}</dd>
-    <dt>Связь</dt><dd>{{ w.heartbeat_age | ago_h }}</dd>
-    <dt>Текущий блок</dt><dd class="mono">{% for c in w.chunks %}{{ c.start }}–{{ c.end }} (след. {{ c.next_id }}){% if not loop.last %}<br>{% endif %}{% else %}—{% endfor %}</dd>
-    <dt>Загрузки</dt><dd>{% if w.status == 'online' %}{{ w.active_downloads }} · {{ w.download_bps | rate_h }}{% else %}— <span class="muted">(данные устарели: нет связи)</span>{% endif %}</dd>
-    <dt>Нагрузка</dt><dd>CPU {{ w.cpu | num_h(1) }}{% if w.cpu is not none %} %{% endif %} · диск свободно {{ w.disk_free | bytes_h }}</dd>
-  </dl>
-  {% for d in (w.downloads if w.status == 'online' else []) %}
-  <div class="dl">
-    <div class="mono">#{{ d.item_id }} · {{ d.title or '—' }}</div>
-    {% if d.ratio is not none %}<progress max="100" value="{{ (d.ratio * 100) | round(1) }}"></progress>{% else %}<progress max="100"></progress>{% endif %}
-    <div class="muted">{{ d.done | bytes_h }} / {{ d.total | bytes_h }} · {{ d.speed | rate_h }}</div>
+
+  <div class="srv-now">
+    <div class="now-row"><span class="k">Текущий блок</span>
+      <span class="mono">{% for c in w.chunks %}{{ c.start }}–{{ c.end }} (след. {{ c.next_id }}){% if not loop.last %}<br>{% endif %}{% else %}—{% endfor %}</span></div>
+    {% for d in (w.downloads if online else []) %}
+    <div class="dl">
+      <div class="mono">#{{ d.item_id }} · {{ d.title or '—' }}</div>
+      {% if d.ratio is not none %}<progress max="100" value="{{ (d.ratio * 100) | round(1) }}"></progress>{% else %}<progress max="100"></progress>{% endif %}
+      <div class="muted">{{ d.done | bytes_h }} / {{ d.total | bytes_h }} · {{ d.speed | rate_h }}</div>
+    </div>
+    {% endfor %}
   </div>
-  {% endfor %}
+
   {% if expand %}
-  <h3>Все показатели</h3>
-  <dl class="kv">
-    <dt>Агент</dt><dd>{{ w.agent_version or '—' }}{% if w.build_id %} <span class="muted mono">сборка {{ w.build_id }}</span>{% endif %}</dd>
-    <dt>Heartbeat</dt><dd>{{ w.heartbeat_age | ago_h }}</dd>
-    <dt>Потоки</dt><dd>{{ w.threads or '—' }}</dd>
-    <dt>Активные проверки</dt><dd>{{ w.active_checks }}</dd>
-    <dt>Активные загрузки</dt><dd>{{ w.active_downloads }}{% if w.download_queue is not none %} <span class="muted">(очередь: {{ w.download_queue }}, потоков: {{ w.download_threads or '—' }})</span>{% endif %}</dd>
-    {% if w.check_queue is not none %}<dt>Очередь проверок</dt><dd>{{ w.check_queue }} ID</dd>{% endif %}
-    <dt>Скорость загрузки</dt><dd>{{ w.download_bps | rate_h }}</dd>
-    <dt>CPU / load</dt><dd>{{ w.cpu | num_h(1) }}{% if w.cpu is not none %} %{% endif %} / {{ w.load1 | num_h(2) }}</dd>
-    <dt>RAM</dt><dd>{{ w.ram_used | bytes_h }} из {{ w.ram_total | bytes_h }}</dd>
-    <dt>Диск</dt><dd>свободно {{ w.disk_free | bytes_h }} из {{ w.disk_total | bytes_h }}</dd>
-    {% if w.forecast %}<dt>Прогноз диска</dt><dd>{% if w.forecast.eta_reserve_s is not none %}резерв будет исчерпан через <strong>{{ w.forecast.eta_reserve_s | dur_h }}</strong>, диск заполнится через {{ w.forecast.eta_full_s | dur_h }} <span class="muted">(расход {{ (w.forecast.slope_bps | abs) | rate_h }}, R² {{ w.forecast.r2 | num_h(2) }})</span>{% else %}место не убывает <span class="muted">(R² {{ w.forecast.r2 | num_h(2) }})</span>{% endif %}</dd>{% endif %}
-    <dt>Сеть</dt><dd>↓ {{ w.net_in | rate_h }} · ↑ {{ w.net_out | rate_h }}</dd>
-    <dt>Диск I/O</dt><dd>чтение {{ w.disk_read | rate_h }} · запись {{ w.disk_write | rate_h }}</dd>
-    <dt>Ошибки</dt><dd>{{ w.errors }} <span class="muted">(повторов: {{ w.retries }})</span></dd>
-    <dt>Время работы</dt><dd>{{ w.uptime | dur_h }}</dd>
-  </dl>
+  <div class="srv-groups">
+    <section class="group">
+      <h4>Агент</h4>
+      <dl class="rows">
+        <div><dt>Агент</dt><dd>{{ w.agent_version or '—' }}{% if w.build_id %} <span class="muted mono">сборка {{ w.build_id }}</span>{% endif %}</dd></div>
+        <div><dt>Heartbeat</dt><dd>{{ w.heartbeat_age | ago_h }}</dd></div>
+        <div><dt>Потоки</dt><dd>{{ w.threads or '—' }}</dd></div>
+        <div><dt>Ошибки</dt><dd>{{ w.errors }} <span class="muted">(повторов: {{ w.retries }})</span></dd></div>
+        <div><dt>Время работы</dt><dd>{{ w.uptime | dur_h }}</dd></div>
+      </dl>
+    </section>
+    <section class="group">
+      <h4>Задания</h4>
+      <dl class="rows">
+        <div><dt>Активные проверки</dt><dd>{{ w.active_checks }}</dd></div>
+        {% if w.check_queue is not none %}<div><dt>Очередь проверок</dt><dd>{{ w.check_queue }} ID</dd></div>{% endif %}
+        <div><dt>Активные загрузки</dt><dd>{{ w.active_downloads }}{% if w.download_queue is not none %} <span class="muted">(очередь: {{ w.download_queue }}, потоков: {{ w.download_threads or '—' }})</span>{% endif %}</dd></div>
+        <div><dt>Скорость загрузки</dt><dd>{{ w.download_bps | rate_h }}</dd></div>
+      </dl>
+    </section>
+    <section class="group">
+      <h4>Ресурсы</h4>
+      <dl class="rows">
+        <div><dt>CPU / load</dt><dd>{{ w.cpu | num_h(1) }}{% if w.cpu is not none %} %{% endif %} / {{ w.load1 | num_h(2) }}</dd></div>
+        <div><dt>RAM</dt><dd>{{ w.ram_used | bytes_h }} из {{ w.ram_total | bytes_h }}</dd></div>
+        <div><dt>Диск</dt><dd>свободно {{ w.disk_free | bytes_h }} из {{ w.disk_total | bytes_h }}</dd></div>
+        <div><dt>Сеть</dt><dd>↓ {{ w.net_in | rate_h }} · ↑ {{ w.net_out | rate_h }}</dd></div>
+        <div><dt>Диск I/O</dt><dd>чтение {{ w.disk_read | rate_h }} · запись {{ w.disk_write | rate_h }}</dd></div>
+        {% if w.forecast %}<div class="wide"><dt>Прогноз диска</dt><dd>{% if w.forecast.eta_reserve_s is not none %}резерв будет исчерпан через <strong>{{ w.forecast.eta_reserve_s | dur_h }}</strong>, диск заполнится через {{ w.forecast.eta_full_s | dur_h }} <span class="muted">(расход {{ (w.forecast.slope_bps | abs) | rate_h }}, R² {{ w.forecast.r2 | num_h(2) }})</span>{% else %}место не убывает <span class="muted">(R² {{ w.forecast.r2 | num_h(2) }})</span>{% endif %}</dd></div>{% endif %}
+      </dl>
+    </section>
+  </div>
+  {% endif %}
+  {% if toggle and not open_all %}
+  {% if expand %}{% set rest = open_ids | reject('equalto', w.id) | list %}
+  <a class="srv-more" href="/workers{% if rest %}?open={{ rest | join(',') }}{% endif %}">Свернуть <span aria-hidden="true">▴</span></a>
   {% else %}
-  <p class="more"><a href="/workers/{{ w.id }}">Все показатели →</a></p>
+  <a class="srv-more" href="/workers?open={{ (open_ids | list + [w.id]) | join(',') }}">Подробнее <span aria-hidden="true">▾</span></a>
+  {% endif %}
   {% endif %}
 </article>

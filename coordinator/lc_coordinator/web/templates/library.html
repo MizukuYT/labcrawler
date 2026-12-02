@@ -1,46 +1,98 @@
 {% extends "base.html" %}
 {% from "_macros.html" import act with context %}
 {% block title %}Библиотека · LabCrawler{% endblock %}
+
+{# Плитка видео как на YouTube: кадр-превью, длительность, название, сервер/размер и действия #}
+{% macro vcard(r, sid='', idx=0) -%}
+<article class="vcard" id="{{ sid }}-{{ idx }}" data-file="{{ r.file_id }}">
+  <a class="thumb" href="{{ '/library/watch/' ~ r.file_id if r.playable else '/library/file/' ~ r.file_id ~ '/media?dl=1' }}"
+     title="{{ 'Смотреть' if r.playable else 'Формат .' ~ r.ext ~ ' браузер не воспроизводит — файл скачается' }}" tabindex="-1" aria-hidden="true">
+    <img src="/library/file/{{ r.file_id }}/thumb" alt="" loading="lazy" width="320" height="180">
+    {% if r.duration %}<span class="dur">{{ r.duration | clock_h }}</span>{% endif %}
+    {% if r.playable %}<span class="play" aria-hidden="true">▶</span>{% else %}<span class="ext">.{{ r.ext }}</span>{% endif %}
+  </a>
+  <div class="vmeta">
+    <h3 class="vtitle"><a href="{{ '/library/watch/' ~ r.file_id if r.playable else '/library/file/' ~ r.file_id ~ '/media?dl=1' }}" title="{{ r.title }}">{{ r.title }}</a></h3>
+    <p class="vsub">ID {{ r.id }} · {{ r.server or '—' }} · {{ r.size | bytes_h if r.size is not none else '—' }}</p>
+    <p class="vsub">{{ r.downloaded_at | dt_h }}</p>
+    {% if r.duplicate_of or r.replica %}<p class="vsub">
+      {% if r.duplicate_of %}<span class="badge" title="файл совпадает по SHA-256 с другим материалом">дубликат</span>{% endif %}
+      {% if r.replica %}<span class="badge ok" title="копия в объектном хранилище">копия в S3</span>{% endif %}</p>{% endif %}
+    <div class="vacts">
+      {% if r.playable %}<a class="btn primary" href="/library/watch/{{ r.file_id }}">▶ Смотреть</a>
+      {% else %}<span class="muted" title="формат .{{ r.ext }} браузер не воспроизводит — скачайте и откройте в плеере">.{{ r.ext }}</span>{% endif %}
+      <a class="btn" href="/library/file/{{ r.file_id }}/media?dl=1" download>⬇ Скачать</a>
+      {% if user.role >= Role.administrator %}{{ act('/ui/library/' ~ (r.file_id) ~ '/delete', '🗑 Удалить', cls='danger', confirm='Удалить «' ~ r.title ~ '» (ID ' ~ r.id ~ ') с сервера ' ~ r.server ~ '? Файлы будут стёрты с диска сервера, вернуть их нельзя.', yes='Да, удалить') }}{% endif %}
+    </div>
+  </div>
+</article>
+{%- endmacro %}
+
 {% block content %}
 <h1>Библиотека</h1>
 <p class="lead">Всё, что скачано: смотрите прямо здесь, скачивайте на этот компьютер или удаляйте. Файлы лежат на рабочих серверах — сайт достаёт их оттуда по SSH, поэтому сервер должен быть включён.</p>
-<form method="get" action="/library" class="inline card">
-  <div><label for="lq">Название или ID</label><input id="lq" name="q" value="{{ f.q }}" placeholder="например: 200673499"></div>
-  <div><label for="lw">Сервер</label>
-    <select id="lw" name="worker"><option value="">все</option>{% for w in workers %}<option value="{{ w }}" {% if f.worker == w %}selected{% endif %}>{{ w }}</option>{% endfor %}</select></div>
-  <div><label for="lj">Задание</label>
-    <select id="lj" name="job"><option value="">все</option>{% for j in jobs %}<option value="{{ j.id }}" {% if f.job == j.id|string %}selected{% endif %}>#{{ j.id }} {{ j.name }}</option>{% endfor %}</select></div>
-  <div><button class="primary" type="submit">Найти</button></div>
+
+<form method="get" action="/library" class="lib-search" role="search">
+  <div class="search-box">
+    <label for="lq" class="sr">Название или ID</label>
+    <input id="lq" name="q" type="search" value="{{ f.q }}" list="lib-suggest" autocomplete="off" placeholder="Поиск по названию или ID, например: 200673499">
+    <datalist id="lib-suggest">{% for v in suggest %}<option value="{{ v }}">{% endfor %}</datalist>
+    <button class="primary" type="submit" aria-label="Найти">🔍 Найти</button>
+  </div>
+  <div class="lib-filters">
+    <label for="lw">Сервер</label>
+    <select id="lw" name="worker"><option value="">все серверы</option>{% for w in workers %}<option value="{{ w }}" {% if f.worker == w %}selected{% endif %}>{{ w }}</option>{% endfor %}</select>
+    <label for="lj">Задание</label>
+    <select id="lj" name="job"><option value="">все задания</option>{% for j in jobs %}<option value="{{ j.id }}" {% if f.job == j.id|string %}selected{% endif %}>#{{ j.id }} {{ j.name }}</option>{% endfor %}</select>
+    <label for="ls">Порядок</label>
+    <select id="ls" name="sort">{% for k, v in sorts.items() %}<option value="{{ k }}" {% if f.sort == k %}selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+    <button type="submit">Применить</button>
+    {% if filtered or f.sort != 'new' %}<a class="btn" href="/library">Сбросить</a>{% endif %}
+  </div>
 </form>
+
+{% if workers %}<nav class="chips" aria-label="Серверы">
+  <a href="/library" {% if not f.worker %}class="on"{% endif %}>Все</a>{% for w in workers %}
+  <a href="/library?worker={{ w | urlencode }}" {% if f.worker == w %}class="on"{% endif %}>{{ w }}</a>{% endfor %}
+</nav>{% endif %}
+
 <div class="row">
   <span>Файлов: <strong>{{ total | num_h }}</strong></span>
   <span>Общий размер: <strong>{{ size | bytes_h }}</strong></span>
 </div>
-<div class="scroll"><table class="lib">
-  <thead><tr><th class="num">ID</th><th>Название</th><th class="num">Размер</th><th>Сервер</th><th>Скачано</th><th>Действия</th></tr></thead>
-  <tbody>
-  {% for r in rows %}
-    <tr data-file="{{ r.file_id }}">
-      <td class="num">{{ r.id }}</td>
-      <td>{{ r.title }}{% if r.duplicate_of %} <span class="badge" title="файл совпадает по SHA-256 с другим материалом">дубликат</span>{% endif %}
-        {% if r.replica %}<span class="badge ok" title="копия в объектном хранилище">копия в S3</span>{% endif %}</td>
-      <td class="num">{{ r.size | bytes_h if r.size is not none else '—' }}</td>
-      <td>{{ r.server or '—' }}</td>
-      <td>{{ r.downloaded_at | dt_h }}</td>
-      <td class="acts">
-        {% if r.playable %}<a class="btn primary" href="/library/watch/{{ r.file_id }}">▶ Смотреть</a>
-        {% else %}<span class="muted" title="формат .{{ r.ext }} браузер не воспроизводит — скачайте и откройте в плеере">.{{ r.ext }}</span>{% endif %}
-        <a class="btn" href="/library/file/{{ r.file_id }}/media?dl=1" download>⬇ Скачать</a>
-        {% if user.role >= Role.administrator %}{{ act('/ui/library/' ~ (r.file_id) ~ '/delete', '🗑 Удалить', cls='danger', confirm='Удалить «' ~ r.title ~ '» (ID ' ~ r.id ~ ') с сервера ' ~ r.server ~ '? Файлы будут стёрты с диска сервера, вернуть их нельзя.', yes='Да, удалить') }}{% endif %}
-      </td>
-    </tr>
-  {% else %}<tr><td colspan="6" class="muted">Пока ничего не скачано. Запустите задание на странице «Задания» — скачанные видео появятся здесь.</td></tr>{% endfor %}
-  </tbody>
-</table></div>
+
+{% for sh in shelves %}
+<section class="shelf" aria-labelledby="sh-{{ sh.id }}">
+  <div class="shelf-head">
+    <h2 id="sh-{{ sh.id }}">{{ sh.title }}</h2>
+    {% if sh.more %}<a href="{{ sh.more }}">Все видео сервера →</a>{% endif %}
+    {% if sh.rows | length > 4 %}<nav class="shelf-pages" aria-label="Страницы полки">{% for i in range(0, sh.rows | length, 4) %}<a href="#{{ sh.id }}-{{ i }}">{{ loop.index }}</a>{% endfor %}</nav>{% endif %}
+  </div>
+  <div class="carousel" role="region" aria-label="{{ sh.title }}" tabindex="0">
+    {% for r in sh.rows %}{{ vcard(r, sh.id, loop.index0) }}{% endfor %}
+  </div>
+</section>
+{% endfor %}
+
+<h2 class="grid-title">{% if shelves %}Все видео{% elif filtered %}Результаты{% else %}Видео{% endif %}</h2>
+{% if rows %}
+<div class="vgrid">
+  {% for r in rows %}{{ vcard(r, 'all', loop.index0) }}{% endfor %}
+</div>
+{% else %}
+<div class="card empty">
+  {% if filtered %}
+  <p><strong>Ничего не найдено.</strong> Проверьте написание или сбросьте фильтры.</p>
+  {% if maybe %}<p>Возможно, вы искали:</p>
+  <p class="chips">{% for v in maybe %}<a href="/library?q={{ v | urlencode }}">{{ v }}</a> {% endfor %}</p>{% endif %}
+  {% else %}
+  <p class="muted">Пока ничего не скачано. Запустите задание на странице «Задания» — скачанные видео появятся здесь.</p>
+  {% endif %}
+</div>
+{% endif %}
 <div class="pager">
   {% if page_no > 1 %}<a href="/library?page_no={{ page_no - 1 }}{% if qs %}&{{ qs }}{% endif %}">← назад</a>{% endif %}
   <span class="muted">стр. {{ page_no }}</span>
   {% if total > page_no * per %}<a href="/library?page_no={{ page_no + 1 }}{% if qs %}&{{ qs }}{% endif %}">вперёд →</a>{% endif %}
 </div>
-
 {% endblock %}

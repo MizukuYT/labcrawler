@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Подключение сервера {{ srv_name }} · LabCrawler{% endblock %}
+{% block content %}
+<h1>Подключение сервера {{ srv_name }}</h1>
+{% include "_server_tabs.html" %}
+<p class="lead">Сайт сам подготавливает сервер и ставит на него агента. Пароль нигде не сохраняется: после первого входа дальше работает ключ координатора.
+  {% if not final %}Страница обновляется сама, её можно не закрывать.{% endif %}</p>
+
+<div class="card ob">
+  <ol class="ob-steps">
+    {% for st in steps %}
+    <li class="ob-step {{ st.status }}">
+      <span class="ob-ico" aria-hidden="true"></span>
+      <div><strong>{{ st.title }}</strong>{% if st.detail %}<p>{{ st.detail }}</p>{% endif %}</div>
+    </li>
+    {% endfor %}
+    {% if not final and not (steps | selectattr('status', 'equalto', 'info') | list) %}
+    <li class="ob-step running"><span class="ob-ico" aria-hidden="true"></span><div><strong>Выполняется…</strong></div></li>
+    {% endif %}
+  </ol>
+</div>
+
+{% if final %}
+<div class="card ob-final {{ final.status }}" role="status">
+  <strong>{% if final.status == 'ok' %}Сервер подключён{% elif final.status == 'warn' %}Сервер добавлен, но есть замечания{% else %}Подключить не удалось{% endif %}</strong>
+  <p>{{ final.detail }}</p>
+  <p class="row">
+    <a class="btn primary" href="/workers">К списку серверов</a>
+    {% if worker_id %}<a class="btn" href="/workers/{{ worker_id }}">Открыть сервер</a>{% endif %}
+    <a class="btn" href="/workers/new">Подключить другой</a>
+  </p>
+</div>
+{% endif %}
+{% endblock %}

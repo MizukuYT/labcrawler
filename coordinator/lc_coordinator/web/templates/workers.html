@@ -2,8 +2,29 @@
 {% block title %}Серверы · LabCrawler{% endblock %}
 {% block content %}
 <h1>Серверы</h1>
-<p class="lead">Рабочие серверы с агентами. «На связи» — агент работает и берёт блоки; «нет связи» — сервер выключен или агент остановлен. Нажмите на имя — подробности и графики. Страница обновляется каждые 4 секунды.</p>
-{% if live_link %}<p class="live"><a href="{{ live_link[0] }}">{{ live_link[1] }}</a></p>{% endif %}
-{% if user.role >= Role.administrator %}<p><a class="btn primary" href="/workers/new">＋ Добавить сервер</a></p>{% endif %}
+{% include "_server_tabs.html" %}
+<p class="lead">Здесь вы управляете агентами — программами, которые сайт сам ставит на рабочие серверы. «На связи» — агент работает и берёт блоки; «нет связи» — сервер выключен или агент остановлен. Нажмите на имя — подробности и графики. Страница обновляется каждые 4 секунды.</p>
+<div class="toolbar card">
+  <div class="stats" aria-label="Сводка по серверам">
+    <div class="stat"><strong>{{ summary.total }}</strong><span>всего</span></div>
+    <div class="stat"><strong class="ok-t">{{ summary.online }}</strong><span>на связи</span></div>
+    <div class="stat"><strong class="{{ 'err-t' if summary.total - summary.online else '' }}">{{ summary.total - summary.online }}</strong><span>без связи</span></div>
+    <div class="stat"><strong>{{ summary.downloads }}</strong><span>загрузок · {{ summary.speed | rate_h }}</span></div>
+  </div>
+  {% if user.role >= Role.administrator %}
+  <div class="tool-acts">
+    {% if servers %}
+    <form method="post" action="/ui/ssh/connect" class="inline ssh-quick"><input type="hidden" name="_csrf" value="{{ csrf }}">
+      <label for="sshw" class="sr">Сервер для SSH</label>
+      <select id="sshw" name="worker">{% for x in servers %}<option value="{{ x.id }}">{{ x.name }}</option>{% endfor %}</select>
+      <button class="primary" type="submit" title="Открыть SSH-консоль выбранного сервера">&gt;_ Подключиться по SSH</button>
+    </form>
+    {% endif %}
+    <a class="btn" href="/workers/new">＋ Добавить агента</a>
+  </div>
+  {% endif %}
+</div>
+<p class="live">{% if live_link %}<a href="{{ live_link[0] }}">{{ live_link[1] }}</a><span class="sep">·</span>{% endif %}
+  {% if all_open %}<a href="/workers">Свернуть все</a>{% else %}<a href="/workers?open=all">Развернуть все</a>{% endif %}</p>
 {{ frag }}
 {% endblock %}

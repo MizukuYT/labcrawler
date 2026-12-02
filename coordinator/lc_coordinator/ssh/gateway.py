@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -37,16 +38,55 @@ class AsyncsshConnector:
     """Подключение через asyncssh. known_hosts обязателен, кроме явно разрешённого стенда."""
 
     def __init__(self, secrets: SecretProvider, known_hosts: str | None = None, insecure_hostkeys: bool = False,
-                 connect_timeout: float = 10.0):
+                 connect_timeout: float = 10.0, known_hosts_extra: str | None = None):
         self.secrets, self.known_hosts, self.insecure = secrets, known_hosts, insecure_hostkeys
+        self.known_hosts_extra = known_hosts_extra       # записываемый файл: сюда попадают серверы, добавленные по паролю
         self.timeout = connect_timeout
 
+    def known_text(self) -> str:
+        """Все доверенные отпечатки: основной файл (секрет, только чтение) + файл серверов, добавленных через сайт."""
+        parts = []
+        for p in (self.known_hosts, self.known_hosts_extra):
+            if p:
+                try:
+                    with open(p, encoding="utf-8") as f:
+                        parts.append(f.read())
+                except OSError:
+                    pass
+        return "\n".join(parts)
+
+    def add_known_host(self, line: str) -> bool:
+        """Доверять отпечатку при первом подключении (строка формата known_hosts). False — записать некуда."""
+        if not self.known_hosts_extra or "\n" in line.strip() or not line.strip():
+            return False
+        try:
+            os.makedirs(os.path.dirname(self.known_hosts_extra) or ".", exist_ok=True)
+            have = ""
+            if os.path.exists(self.known_hosts_extra):
+                with open(self.known_hosts_extra, encoding="utf-8") as f:
+                    have = f.read()
+            if line.strip() in have.splitlines():
+                return True
+            with open(self.known_hosts_extra, "a", encoding="utf-8", newline="\n") as f:
+                f.write(("" if not have or have.endswith("\n") else "\n") + line.strip() + "\n")
+            return True
+        except OSError:
+            return False
+
+    def _known_arg(self):
+        if self.insecure:
+            return None
+        if not self.known_hosts_extra:
+            return self.known_hosts                     # как раньше: путь к файлу
+        return asyncssh.import_known_hosts(self.known_text())
+
     async def connect(self, t: SshTarget) -> asyncssh.SSHClientConnection:
-        if not self.known_hosts and not self.insecure:
+        if not self.known_hosts and not self.known_hosts_extra and not self.insecure:
             raise GatewayError("не настроен known_hosts: проверка ключа сервера обязательна")
         kwargs: dict[str, Any] = {"host": t.host, "port": t.port, "username": t.user,
-                                  "known_hosts": None if self.insecure else self.known_hosts,
-                                  "login_timeout": self.timeout, "connect_timeout": self.timeout}
+                                  "known_hosts": self._known_arg(),
+                                  "login_timeout": self.timeout, "connect_timeout": self.timeout,
+                                  "keepalive_interval": 30, "keepalive_count_max": 3}   # оборванное соединение замечается за ~1,5 мин
         try:
             if t.key_ref:
                 key = asyncssh.import_private_key(self.secrets.get(t.key_ref).reveal())

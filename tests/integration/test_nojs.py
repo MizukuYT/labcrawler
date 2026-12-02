@@ -1,4 +1,4 @@
-"""Сайт без JavaScript: формы, мост «форма → JSON-обработчик → перенаправление», подтверждения, токены, команда по SSH."""
+"""Сайт без JavaScript: формы, мост «форма → JSON-обработчик → перенаправление», подтверждения, токены, консоль SSH."""
 import re
 from types import SimpleNamespace
 
@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from lc_coordinator import models as m
 from lc_coordinator.web import formbridge as fb
+from lc_coordinator.web import sshconsole as sshc
 from tests.conftest import JOB_YAML
 from tests.integration.test_web import csrf_of, login_form, seed_dashboard
 
@@ -84,7 +85,7 @@ def test_every_page_is_script_free(lc_app, engine):
     jid, wid = seed_dashboard(engine)
     ca, _ = login_form(lc_app, "administrator")
     for path in ("/", "/workers", f"/workers/{wid}", "/workers/new", "/jobs", f"/jobs/{jid}", "/items", "/library", "/logs", "/audit",
-                 "/system", "/traces", f"/ssh/{wid}", "/login"):
+                 "/system", "/traces", "/ssh", f"/ssh/{wid}", "/login"):
         r = ca.get(path)
         assert r.status_code == 200, path
         low = r.text.lower()
@@ -92,34 +93,148 @@ def test_every_page_is_script_free(lc_app, engine):
         assert "script-src 'none'" in r.headers["content-security-policy"], path
 
 
-def test_ssh_command_goes_through_policy_audit_and_role(lc_app, engine, monkeypatch):
+class FakeSsh:
+    """Подставной SSH-сервер: считает подключения и отвечает как оболочка (проба при подключении и обёрнутая команда)."""
+
+    def __init__(self):
+        self.cmds: list[str] = []
+        self.connects = 0
+        outer = self
+
+        class Conn:
+            async def run(self, cmd, check=False, **kw):
+                outer.cmds.append(cmd)
+                if cmd == sshc.PROBE:
+                    return SimpleNamespace(exit_status=0, stdout="downloader@worker-1\n/home/downloader\nLinux 6.1.0\n", stderr="")
+                return SimpleNamespace(exit_status=0, stdout=f"Filesystem 10G\n\n{sshc.MARK}/data\n0\n", stderr="")
+
+            def close(self):
+                outer.cmds.append("closed")
+
+        class Connector:
+            async def connect(self, target):
+                outer.connects += 1
+                return Conn()
+
+        self.connector = Connector()
+
+
+def _state_of(html: str) -> str:
+    return re.search(r'name="state" value="([^"]+)"', html).group(1)
+
+
+def _screen(html: str) -> str:
+    """Что видит пользователь в окне терминала: текст без разметки (приглашение user@host:~$ собирается из цветных частей)."""
+    import html as h
+
+    inner = html.split('<span class="termscreen">', 1)[1].split("</label>", 1)[0]
+    inner = re.sub(r"<datalist.*?</datalist>", "", inner, flags=re.S)
+    return h.unescape(re.sub(r"<[^>]+>", "", inner))
+
+
+def test_ssh_console_connects_only_on_button_runs_commands_in_a_session_and_is_audited(lc_app, engine):
     jid, wid = seed_dashboard(engine)
     ca, _ = login_form(lc_app, "administrator")
     co, _ = login_form(lc_app, "operator")
-    seen = []
+    fake = FakeSsh()
+    lc_app.state.ssh_connector = fake.connector
 
-    class Conn:
-        async def run(self, cmd, check=False):
-            seen.append(cmd)
-            return SimpleNamespace(exit_status=0, stdout="Filesystem 10G\n", stderr="")
+    # открытие страниц не подключает ни к одному серверу; подключение — отдельной кнопкой рядом с выпадающим списком серверов
+    for path in ("/ssh", f"/ssh/{wid}", "/workers"):
+        page = ca.get(path).text
+        assert 'action="/ui/ssh/connect"' in page and f'<option value="{wid}"' in page and "Подключиться по SSH" in page, path
+    assert "Не подключено" in ca.get(f"/ssh/{wid}").text and 'name="state"' not in ca.get(f"/ssh/{wid}").text
+    assert f"/ui/ssh/{wid}/connect" in ca.get("/workers").text                                   # кнопка «SSH» на карточке сервера
+    assert ca.get(f"/ssh?w={wid}", follow_redirects=False).headers["location"] == f"/ssh/{wid}"
+    assert fake.connects == 0
+    assert 'href="/ssh"' not in co.get("/workers").text and "Подключиться по SSH" not in co.get("/workers").text   # только администратору
 
-        def close(self):
-            seen.append("closed")
+    assert form(co, "/ui/ssh/connect", {"worker": str(wid)}).status_code == 303                  # оператору нельзя: сообщение об отказе
+    assert form(co, f"/ui/ssh/{wid}/run", {"command": "df -h"}).status_code == 303
+    assert fake.connects == 0
 
-    class Connector:
-        async def connect(self, target):
-            return Conn()
+    opened = form(ca, "/ui/ssh/connect", {"worker": str(wid)})
+    assert opened.status_code == 200 and "Подключено к w1" in opened.text and "downloader@worker-1:~$" in _screen(opened.text)   # домашний каталог — «~», как в bash
+    assert "Linux 6.1.0" in opened.text and "<script" not in opened.text and fake.connects == 1 and fake.cmds == [sshc.PROBE]   # соединение остаётся открытым
 
-    lc_app.state.ssh_connector = Connector()
-    assert form(co, f"/ui/ssh/{wid}/run", {"command": "df -h"}).status_code == 303                 # оператору нельзя: сообщение об отказе
-    assert seen == []
-    ok = form(ca, f"/ui/ssh/{wid}/run", {"command": "df -h /data"})
-    assert ok.status_code == 200 and "Filesystem 10G" in ok.text and "код выхода 0" in ok.text and seen == ["df -h /data", "closed"]
-    denied = form(ca, f"/ui/ssh/{wid}/run", {"command": "rm -rf /"})
-    assert denied.status_code == 200 and "заблокирована политикой" in denied.text and "rm -rf /" not in "".join(seen[2:])
+    ok = form(ca, f"/ui/ssh/{wid}/run", {"command": "df -h /data", "state": _state_of(opened.text)})
+    assert ok.status_code == 200 and "Filesystem 10G" in ok.text and "код выхода" not in ok.text   # как в настоящей консоли: служебных строк нет
+    assert "downloader@worker-1:~$ df -h /data\nFilesystem 10G" in _screen(ok.text)               # приглашение, команда и вывод — как в терминале
+    assert _screen(ok.text).rstrip().endswith("downloader@worker-1:/data$")                         # каталог запомнен между командами
+    assert fake.cmds[1].startswith("cd -- /home/downloader") and "\ndf -h /data\n" in fake.cmds[1]
+    again = form(ca, f"/ui/ssh/{wid}/run", {"quick": "uptime", "state": _state_of(ok.text)})
+    assert "df -h /data" in again.text and again.text.count("Filesystem 10G") == 2               # история экрана сохраняется
+    assert fake.cmds[-1].startswith("cd -- /data") and "\nuptime\n" in fake.cmds[-1]
+    assert fake.connects == 1                                                                    # команды идут по уже открытому соединению, без нового входа
+
+    n = len(fake.cmds)
+    denied = form(ca, f"/ui/ssh/{wid}/run", {"command": "rm -rf /", "state": _state_of(again.text)})
+    assert denied.status_code == 200 and "заблокирована политикой" in denied.text and len(fake.cmds) == n   # на сервер даже не ходили
+
+    assert "Сначала нажмите" in form(ca, f"/ui/ssh/{wid}/run", {"command": "df -h"}).text        # без подключения команда не выполняется
+    token = _state_of(again.text)
+    bad = form(ca, f"/ui/ssh/{wid}/run", {"command": "df -h", "state": token[:-1] + ("0" if token[-1] != "0" else "1")})
+    assert "Сеанс не найден" in bad.text and len(fake.cmds) == n                                  # подделанное состояние отвергается
+    mine = sshc.unpack("test-secret", token)
+    assert mine and mine["w"] == str(wid)
+
+    cleared = form(ca, f"/ui/ssh/{wid}/clear", {"state": token})
+    assert cleared.status_code == 200 and "Filesystem 10G" not in cleared.text and 'class="t-entry"' not in cleared.text
+    gone = form(ca, f"/ui/ssh/{wid}/disconnect", {"state": token})
+    assert gone.status_code == 303 and gone.headers["location"].startswith(f"/ssh/{wid}?flash=")
+    assert fake.cmds[-1] == "closed" and len(lc_app.state.ssh_pool) == 0                          # «Отключиться» закрывает соединение
     with Session(engine) as s:
-        acts = [a.action for a in s.query(m.AuditLog).filter(m.AuditLog.action.like("ssh.%")).order_by(m.AuditLog.id)]
-    assert acts == ["ssh.command", "ssh.command_denied"]
+        rows = s.query(m.AuditLog).filter(m.AuditLog.action.like("ssh.%")).order_by(m.AuditLog.id).all()
+    assert [a.action for a in rows] == ["ssh.open", "ssh.command", "ssh.command", "ssh.command_denied", "ssh.close"]
+    assert len({a.details["session"] for a in rows}) == 1 and rows[-1].details["reason"] == "client_closed"
+
+
+def test_ssh_console_session_expires_and_cannot_be_reused_by_another_user_or_server(lc_app, engine):
+    import time
+
+    jid, wid = seed_dashboard(engine)
+    ca, _ = login_form(lc_app, "administrator")
+    fake = FakeSsh()
+    lc_app.state.ssh_connector = fake.connector
+    st = _state_of(form(ca, "/ui/ssh/connect", {"worker": str(wid)}).text)
+    raw = sshc.unpack("test-secret", st)
+    assert raw and raw["u"] > 0
+    idle = sshc.pack("test-secret", {**raw, "t": time.time() - 100000})
+    r = form(ca, f"/ui/ssh/{wid}/run", {"command": "df -h", "state": idle})
+    assert "простоя" in r.text and 'name="state"' not in r.text
+    old = sshc.pack("test-secret", {**raw, "t0": time.time() - 100000})
+    assert "лимит времени" in form(ca, f"/ui/ssh/{wid}/run", {"command": "df -h", "state": old}).text
+    foreign = sshc.pack("test-secret", {**raw, "u": raw["u"] + 1})
+    assert "Сеанс не найден" in form(ca, f"/ui/ssh/{wid}/run", {"command": "df -h", "state": foreign}).text
+    other = sshc.pack("test-secret", {**raw, "w": "00000000-0000-0000-0000-000000000001"})
+    assert "Сеанс не найден" in form(ca, f"/ui/ssh/{wid}/run", {"command": "df -h", "state": other}).text
+    assert "Сеанс не найден" in form(ca, f"/ui/ssh/{wid}/run", {"command": "df -h", "state": sshc.pack("другой-ключ", raw)}).text
+    assert not any("df -h" in c for c in fake.cmds)                                               # ни одна из подделок до сервера не дошла
+    with Session(engine) as s:
+        closed = [a for a in s.query(m.AuditLog).filter_by(action="ssh.close")]
+    assert sorted(a.details["reason"] for a in closed) == ["idle_timeout", "max_session"]
+
+
+def test_ssh_console_reports_unreachable_server_and_multiline_commands(lc_app, engine):
+    from lc_coordinator.ssh.gateway import GatewayError
+
+    jid, wid = seed_dashboard(engine)
+    ca, _ = login_form(lc_app, "administrator")
+
+    class Down:
+        async def connect(self, target):
+            raise GatewayError("не удалось подключиться: TimeoutError")
+
+    lc_app.state.ssh_connector = Down()
+    r = form(ca, "/ui/ssh/connect", {"worker": str(wid)})
+    assert r.status_code == 502 and "Не удалось подключиться к w1" in r.text and 'name="state"' not in r.text
+    fake = FakeSsh()
+    lc_app.state.ssh_connector = fake.connector
+    st = _state_of(form(ca, f"/ui/ssh/{wid}/connect", {}).text)
+    r = ca.post(f"/ui/ssh/{wid}/run", json={"command": "df -h\nrm file", "state": st}, headers={"X-CSRF-Token": csrf_of(ca)})
+    assert "в одной строке" in r.text and not any("rm file" in c for c in fake.cmds)
+    assert form(ca, "/ui/ssh/connect", {"worker": ""}).status_code == 422
+    assert ca.get("/ssh/00000000-0000-0000-0000-000000000000").status_code == 404
 
 
 def _confirm_for(client, path):
@@ -158,3 +273,88 @@ def test_live_refresh_can_be_paused_from_the_page(lc_app, engine):
         off = c.get(f"{path}{sep}live=0").text
         assert "http-equiv" not in off and "Включить автообновление" in off, path
     assert "<details" not in c.get("/workers").text                                                 # на живой странице нет блоков, которые схлопывало бы обновление
+
+
+def test_server_cards_are_compact_and_details_open_by_link_and_survive_auto_refresh(lc_app, engine):
+    jid, wid = seed_dashboard(engine)
+    c, _ = login_form(lc_app, "viewer")
+    page = c.get("/workers").text
+    assert f'href="/workers?open={wid}"' in page and "Подробнее" in page and "Развернуть все" in page
+    assert "Heartbeat" not in page and "Диск I/O" not in page and 'class="tiles"' in page             # по умолчанию — только главные показатели
+    assert "Процессор" in page and "Память" in page and "Текущий блок" in page
+    one = c.get(f"/workers?open={wid}").text
+    assert "Heartbeat" in one and "Диск I/O" in one and "Свернуть" in one and 'class="card srv open"' in one
+    assert f'http-equiv="refresh" content="4;url=/workers?open={wid}"' in one                         # автообновление не сбрасывает раскрытие
+    assert "live=0" in one and "&amp;live=0" in one or "&live=0" in one
+    allv = c.get("/workers?open=all").text
+    assert "Heartbeat" in allv and "Свернуть все" in allv and 'class="srv-more"' not in allv
+    assert "Heartbeat" in c.get("/ui/f/workers").text                                                 # фрагмент отдаёт все показатели (раздел 11.2 ТЗ)
+    assert c.get("/workers?open=%3Cscript%3E").status_code == 200 and "<script>" not in c.get("/workers?open=%3Cscript%3E").text
+
+
+def test_ssh_console_behaves_like_a_shell_clear_exit_empty_enter_and_tilde_prompt(lc_app, engine):
+    jid, wid = seed_dashboard(engine)
+    ca, _ = login_form(lc_app, "administrator")
+    fake = FakeSsh()
+    lc_app.state.ssh_connector = fake.connector
+    st = _state_of(form(ca, "/ui/ssh/connect", {"worker": str(wid)}).text)
+
+    page = form(ca, f"/ui/ssh/{wid}/run", {"command": "df -h", "state": st})
+    assert 'class="termwin"' in page.text and 'class="termbox"' in page.text and 'id="cmd"' in page.text   # одно окно: приглашение и ввод в одной строке
+    assert '<span class="p-uh">downloader@worker-1</span>' in page.text and '<span class="p-dir">/data</span>' in page.text
+    n = len(fake.cmds)
+    empty = form(ca, f"/ui/ssh/{wid}/run", {"command": "", "state": _state_of(page.text)})              # пустой Enter — просто новое приглашение
+    assert empty.status_code == 200 and "Введите команду" not in empty.text and len(fake.cmds) == n
+    assert _screen(empty.text).count("downloader@worker-1:/data$") == 2
+
+    cleared = form(ca, f"/ui/ssh/{wid}/run", {"command": "clear", "state": _state_of(empty.text)})      # clear — на сайте, на сервер не ходим
+    assert cleared.status_code == 200 and "Filesystem 10G" not in cleared.text and len(fake.cmds) == n
+    assert _screen(cleared.text).rstrip().endswith("downloader@worker-1:/data$")
+
+    left = form(ca, f"/ui/ssh/{wid}/run", {"command": "exit", "state": _state_of(cleared.text)})         # exit закрывает сеанс, как в bash
+    assert left.status_code == 303 and left.headers["location"].startswith(f"/ssh/{wid}?flash=")
+    assert [c for c in fake.cmds if c != "closed"] == fake.cmds[:n] and fake.cmds[-1] == "closed"          # exit не ходит на сервер, а закрывает соединение
+    with Session(engine) as s:
+        assert [a.action for a in s.query(m.AuditLog).filter(m.AuditLog.action.like("ssh.%")).order_by(m.AuditLog.id)] == [
+            "ssh.open", "ssh.command", "ssh.close"]                                                      # clear и пустая строка в аудит не попадают
+
+
+def test_prompt_directory_is_shown_like_bash():
+    assert sshc.tilde("/home/u", "/home/u") == "~" and sshc.tilde("/home/u/videos/a", "/home/u") == "~/videos/a"
+    assert sshc.tilde("/data/videos", "/home/u") == "/data/videos" and sshc.tilde("/home/user2", "/home/u") == "/home/user2"
+    assert sshc.tilde("/", "/") == "/" and sshc.tilde("/x", "") == "/x" and sshc.tilde(None, None) == "/"
+
+
+def test_ssh_console_reconnects_when_the_kept_connection_died_and_runs_the_command_once(lc_app, engine):
+    import asyncssh
+
+    jid, wid = seed_dashboard(engine)
+    ca, _ = login_form(lc_app, "administrator")
+    fake = FakeSsh()
+    lc_app.state.ssh_connector = fake.connector
+    st = _state_of(form(ca, "/ui/ssh/connect", {"worker": str(wid)}).text)
+    pooled = next(iter(lc_app.state.ssh_pool._c.values()))[0]
+
+    async def dead(cmd, check=False, **kw):                                  # сервер перезагрузили, пока сеанс простаивал
+        raise asyncssh.ChannelOpenError(2, "connection lost")
+
+    pooled.run = dead
+    r = form(ca, f"/ui/ssh/{wid}/run", {"command": "df -h", "state": st})
+    assert r.status_code == 200 and "Filesystem 10G" in r.text and fake.connects == 2                  # открыто новое соединение
+    assert sum(1 for c in fake.cmds if "\ndf -h\n" in c) == 1                                          # команда выполнена ровно один раз
+
+
+def test_ssh_console_shows_shell_errors_like_a_normal_terminal(lc_app, engine):
+    jid, wid = seed_dashboard(engine)
+    ca, _ = login_form(lc_app, "administrator")
+    fake = FakeSsh()
+    lc_app.state.ssh_connector = fake.connector
+    st = _state_of(form(ca, "/ui/ssh/connect", {"worker": str(wid)}).text)
+    pooled = next(iter(lc_app.state.ssh_pool._c.values()))[0]
+
+    async def not_found(cmd, check=False, **kw):
+        return SimpleNamespace(exit_status=0, stdout=f"bash: line 2: foo: command not found\n\n{sshc.MARK}/home/downloader\n127\n", stderr="")
+
+    pooled.run = not_found
+    screen = _screen(form(ca, f"/ui/ssh/{wid}/run", {"command": "foo", "state": st}).text)
+    assert "bash: foo: command not found" in screen and "line 2" not in screen

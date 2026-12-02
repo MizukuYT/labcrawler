@@ -6,10 +6,10 @@
   <meta name="color-scheme" content="{{ 'dark' if theme == 'dark' else ('light' if theme else 'light dark') }}">
   <title>{% block title %}LabCrawler{% endblock %}</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/app.css?v={{ static_v }}">
   {% if refresh %}<meta http-equiv="refresh" content="{{ refresh }};url={{ refresh_url }}">{% endif %}
 </head>
-<body>
+<body class="{{ 'live' if refresh else 'calm' }}">
 {% if user %}
 <header class="top"><div class="top-in">
   <span class="brand">LabCrawler</span>
@@ -18,7 +18,16 @@
     <a href="/workers" {% if page == 'workers' %}class="active"{% endif %}>Серверы</a>
     <a href="/jobs" {% if page == 'jobs' %}class="active"{% endif %}>Задания</a>
     <a href="/library" {% if page == 'library' %}class="active"{% endif %}>Библиотека</a>
-    <a href="/more" {% if page in ('more', 'items', 'logs', 'audit', 'traces', 'trace', 'system') %}class="active"{% endif %}>Ещё</a>
+    <div class="dropdown">
+      <a href="/more" class="dd-toggle{% if page in ('more', 'items', 'logs', 'audit', 'traces', 'trace', 'system') %} active{% endif %}" aria-haspopup="true">Ещё <span class="caret" aria-hidden="true">▾</span></a>
+      <div class="dd-menu" role="menu" aria-label="Дополнительные разделы">
+        <a role="menuitem" href="/items">Результаты</a>
+        <a role="menuitem" href="/logs">Журнал событий</a>
+        {% if user.role >= Role.administrator %}<a role="menuitem" href="/audit">Аудит</a>{% endif %}
+        <a role="menuitem" href="/traces">Трассировки</a>
+        {% if user.role >= Role.administrator %}<a role="menuitem" href="/system">Система</a>{% endif %}
+      </div>
+    </div>
   </nav>
   {% include "_themes.html" %}
   <span class="who" title="роль: {{ user.role.name }}">{{ user.username }}</span>

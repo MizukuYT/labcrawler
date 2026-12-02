@@ -22,6 +22,7 @@ x-coordinator: &coordinator
     LC_SIGNING_KEY_FILE: /run/secrets/signing_key        # мастер-секрет подписи сообщений агентов
     LC_AGENT_SIGNING: required                           # агенты без подписи отклоняются
     LC_SSH_KNOWN_HOSTS: /run/secrets/known_hosts
+    LC_SSH_KNOWN_HOSTS_EXTRA: /home/lc/state/known_hosts   # серверы, добавленные на сайте по паролю (общий том двух координаторов)
     LC_PUBLIC_URL: https://coordinator-tls
     LC_AGENT_CA_FILE: /ca/root.crt                       # сертификат УЦ Caddy: кладётся на сервер при установке агента по SSH
     LC_HOOK_ALLOWED_HOSTS: mock
@@ -36,6 +37,7 @@ x-coordinator: &coordinator
       mode: 0400
   volumes:
     - ca_public:/ca:ro
+    - lc_state:/home/lc/state
   networks: [db, backend]
   depends_on:
     bootstrap: { condition: service_completed_successfully }
@@ -95,6 +97,8 @@ services:
     image: caddy:2
     restart: unless-stopped
     ports: ["8443:443", "8080:80"]
+    environment:
+      LC_EXTRA_SITE_ADDRS: ${LC_EXTRA_SITE_ADDRS:-127.0.0.1:443}      # адреса для входа на сайт издалека
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -211,6 +215,7 @@ networks:
 
 volumes:
   pgdata: {}
+  lc_state: {}                  # known_hosts серверов, добавленных на сайте (общий для двух координаторов)
   caddy_data: {}
   ca_public: {}
   demo: {}

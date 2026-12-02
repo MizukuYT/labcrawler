@@ -1,6 +1,6 @@
-{% if not workers %}<p class="muted">Серверов пока нет.{% if user.role >= Role.administrator %} Добавьте первый кнопкой «＋ Добавить сервер» выше.{% endif %}</p>{% endif %}
-{% set expand = true %}
-<div class="grid wide">
-{% for w in workers %}{% include "f_workers_one.html" %}
+{% if not workers %}<p class="muted">Серверов пока нет.{% if user.role >= Role.administrator %} Добавьте первого агента кнопкой «＋ Добавить агента» выше.{% endif %}</p>{% endif %}
+{# Страница серверов: карточки компактные, «Подробнее» раскрывает одну (?open=id). Фрагмент /ui/f/workers и страница сервера показывают всё. #}
+<div class="srv-grid">
+{% for w in workers %}{% set expand = (open_all is not defined) or open_all or (w.id in open_ids) %}{% include "f_workers_one.html" %}
 {% endfor %}
 </div>

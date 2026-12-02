@@ -324,3 +324,143 @@ def test_total_size_is_the_sum_of_files_not_multiplied(lc_app, engine, conn_app)
     assert total == 3 and size == len(VIDEO) + 2000
     cv, _ = login_form(lc_app, "viewer")
     assert "Файлов: <strong>3</strong>" in cv.get("/library").text
+
+
+# ------------------------------------------------------------------ витрина как на YouTube: превью, полки-карусели, подсказки
+
+JPEG = b"\xff\xd8\xff\xe0" + b"J" * 300 + b"\xff\xd9"
+
+
+class FfmpegConn(FakeConn):
+    """Сервер, где есть ffmpeg: команда построения кадра создаёт thumb.jpg рядом с видео."""
+
+    async def run(self, cmd, check=False):
+        if "ffmpeg" in cmd:
+            self.cmds.append(cmd)
+            self.files[f"{DIR}/thumb.jpg"] = JPEG
+            return SimpleNamespace(exit_status=0, stdout="", stderr="")
+        return await super().run(cmd, check)
+
+
+def add_video(engine, ext_id, title, size=1000, duration=None, server="w1", downloaded=None):
+    """Ещё один скачанный материал в библиотеке (файлов на «сервере» нет — нужны только записи БД)."""
+    with Session(engine) as s:
+        job_id = s.query(m.Job).one().id
+        w = s.query(m.Worker).filter_by(name=server).one()
+        it = m.Item(job_id=job_id, external_id=ext_id, status="completed", worker_id=w.id)
+        s.add(it)
+        s.flush()
+        s.add(m.MediaMetadata(item_id=it.id, title=title, size=size, extra={"duration_s": duration} if duration else None))
+        dl = m.Download(item_id=it.id, worker_id=w.id, status="completed")
+        s.add(dl)
+        s.flush()
+        f = m.FileRec(download_id=dl.id, storage_path=f"/data/videos/{str(ext_id)[:3]}/{ext_id}/video.mp4", size=size,
+                      server_name=server, downloaded_at=downloaded or datetime.now(timezone.utc))
+        s.add(f)
+        s.commit()
+        return f.id
+
+
+def test_thumbnail_is_made_once_by_ffmpeg_and_cached_on_the_server(lc_app, engine, conn_app):
+    fid, files = seed(engine)
+    cn = conn_app(files)
+    cn.conn = FfmpegConn(files)
+    cv, _ = login_form(lc_app, "viewer")
+    r = cv.get(f"/library/file/{fid}/thumb")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg" and r.content == JPEG
+    assert "max-age" in r.headers["cache-control"] and r.headers["x-content-type-options"] == "nosniff"
+    ff = [c for c in cn.conn.cmds if "ffmpeg" in c]
+    assert len(ff) == 1 and f"{DIR}/video.mp4" in ff[0] and f"{DIR}/thumb.jpg.part" in ff[0] and "timeout 25" in ff[0]
+    assert f"{DIR}/thumb.jpg" in files                                                          # кадр лежит на сервере рядом с видео
+    assert cv.get(f"/library/file/{fid}/thumb").content == JPEG
+    assert len([c for c in cn.conn.cmds if "ffmpeg" in c]) == 1                                  # второй раз ffmpeg не запускается
+
+
+def test_thumbnail_falls_back_to_a_placeholder_and_does_not_hammer_the_server(lc_app, engine, conn_app):
+    fid, files = seed(engine)
+    cn = conn_app(files)                                                                         # ffmpeg нет: команда завершается кодом 1
+    cv, _ = login_form(lc_app, "viewer")
+    r = cv.get(f"/library/file/{fid}/thumb")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/svg+xml" and b"<svg" in r.content and b"200673499" in r.content
+    assert r.headers["content-security-policy"] == "default-src 'none'"
+    closed = cn.conn.closed
+    assert cv.get(f"/library/file/{fid}/thumb").content == r.content and cn.conn.closed == closed   # повтор в течение 10 мин — без обращения к серверу
+    conn_app(files, down=True)                                                                   # сервер выключен: тоже картинка, а не ошибка
+    fid2 = add_video(engine, 200673500, "Лекция 2")
+    assert cv.get(f"/library/file/{fid2}/thumb").headers["content-type"] == "image/svg+xml"
+
+
+def test_thumbnail_checks_login_and_never_trusts_the_stored_path(lc_app, engine, conn_app):
+    from fastapi.testclient import TestClient
+
+    fid, files = seed(engine, path="/data/videos/200/200673499/../../../etc/passwd")
+    cn = conn_app({"/etc/passwd": b"root:x"})
+    cv, _ = login_form(lc_app, "viewer")
+    r = cv.get(f"/library/file/{fid}/thumb")
+    assert r.headers["content-type"] == "image/svg+xml" and cn.conn.opened == [] and cn.conn.cmds == []
+    assert cv.get("/library/file/999999/thumb").status_code == 404
+    anon = TestClient(lc_app, base_url="https://testserver", follow_redirects=False)
+    assert anon.get(f"/library/file/{fid}/thumb").status_code == 303
+
+
+def test_library_is_a_video_grid_with_previews_shelves_dropdowns_and_generated_suggestions(lc_app, engine, conn_app):
+    fid, files = seed(engine)
+    conn_app(files)
+    f2 = add_video(engine, 200673500, "Физика: волны", size=5000, duration=247)
+    f3 = add_video(engine, 200673501, "Алгебра", size=300, duration=3725, server="w2")
+    cv, _ = login_form(lc_app, "viewer")
+    page = cv.get("/library").text
+    for f in (fid, f2, f3):
+        assert f'src="/library/file/{f}/thumb"' in page and f'href="/library/watch/{f}"' in page      # превью и ссылка на просмотр
+    assert 'class="vcard"' in page and 'class="vgrid"' in page and 'class="carousel"' in page
+    assert "Недавно скачанные" in page and "Сервер w1" in page and "Сервер w2" in page                  # полки-карусели
+    assert ">4:07<" in page and ">1:02:05<" in page                                                   # длительность на превью
+    assert "<script" not in page and 'src="/library/file/%d/thumb"' % fid in page
+    # подсказки поиска формируются из библиотеки: названия и ID
+    assert 'list="lib-suggest"' in page and '<datalist id="lib-suggest">' in page
+    assert '<option value="Физика: волны">' in page and '<option value="200673501">' in page and '<option value="Алгебра">' in page
+    assert "&lt;b&gt;" in page and "<b>" not in page.split('<datalist id="lib-suggest">')[1].split("</datalist>")[0]   # название в подсказке экранировано
+    # выпадающие списки: сервер, задание, порядок
+    for sid, name in (("lw", "worker"), ("lj", "job"), ("ls", "sort")):
+        assert f'<select id="{sid}" name="{name}"' in page, name
+    # с поиском/фильтром полок нет — только результаты
+    found = cv.get("/library", params={"q": "физика"}).text
+    assert f'href="/library/watch/{f2}"' in found and "Недавно скачанные" not in found and 'class="carousel"' not in found
+    assert f'href="/library/watch/{f3}"' not in cv.get("/library", params={"worker": "w1"}).text
+
+
+def test_library_sorting_and_did_you_mean(lc_app, engine, conn_app):
+    fid, files = seed(engine)
+    conn_app(files)
+    add_video(engine, 200673500, "Физика: волны", size=5000)
+    add_video(engine, 200673501, "Алгебра", size=300)
+    cv, _ = login_form(lc_app, "viewer")
+
+    def order(sort):
+        html = cv.get("/library", params={"sort": sort}).text.split('<h2 class="grid-title">')[1]
+        return [int(x) for x in re.findall(r'<article class="vcard" id="all-\d+" data-file="(\d+)"', html)]
+
+    by_size = order("size")
+    assert by_size == sorted(by_size, key=lambda f: {fid: len(VIDEO), fid + 1: 5000, fid + 2: 300}[f], reverse=True)
+    assert order("id") == [fid, fid + 1, fid + 2] and order("title")[0] == fid + 2                    # «Алгебра» первой
+    assert cv.get("/library", params={"sort": "bogus"}).status_code == 200                              # неизвестный порядок игнорируется
+    miss = cv.get("/library", params={"q": "Физка волны"}).text
+    assert "Ничего не найдено" in miss and "Возможно, вы искали" in miss and "q=%D0%A4%D0%B8%D0%B7%D0%B8%D0%BA%D0%B0" in miss
+    assert "Возможно, вы искали" not in cv.get("/library", params={"q": "ZZZZZZ"}).text
+    assert lib.did_you_mean("Лекйия", ["Лекция 1", "Физика"]) == ["Лекция 1"] and lib.did_you_mean("", ["a"]) == []
+    assert lib.placeholder_svg(5) == lib.placeholder_svg(5) != lib.placeholder_svg(6)
+
+
+def test_suggestions_skip_deleted_files_and_are_limited(lc_app, engine, conn_app):
+    fid, files = seed(engine)
+    conn_app(files)
+    for i in range(5):
+        add_video(engine, 300000 + i, f"Видео {i}")
+    with Session(engine) as s:
+        got = lib.suggestions(s, limit=4)
+        assert len(got) == 4 and len(set(got)) == 4
+        all_ = lib.suggestions(s)
+        assert "Лекция 1 <b>" in all_ and "200673499" in all_ and "Видео 4" in all_
+        s.get(m.FileRec, fid).deleted_at = datetime.now(timezone.utc)
+        s.commit()
+        assert "Лекция 1 <b>" not in lib.suggestions(s)
