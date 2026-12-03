@@ -104,7 +104,7 @@ async def test_postgres_restart_does_not_lose_confirmed_progress(fleet, mock):
     await wait_for(lambda: a.stats.checked + b.stats.checked > 120, what="работа идёт")
     with Session(fleet.engine) as s:
         before = s.query(m.Item).filter(m.Item.status.in_(("completed", "not_found", "skipped", "forbidden"))).count()
-    r = subprocess.run(["docker", "compose", "-f", str(ROOT / "docker-compose.yml"), "restart", "-t", "2", "postgres"],
+    r = subprocess.run(["docker", "compose", "-f", str(ROOT / "deploy" / "compose.test.yml"), "restart", "-t", "2", "postgres"],
                        capture_output=True, text=True, cwd=ROOT, timeout=120)
     assert r.returncode == 0, r.stderr
     fresh = create_engine(fleet.engine.url, pool_pre_ping=True)

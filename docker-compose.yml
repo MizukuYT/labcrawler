@@ -1,12 +1,171 @@
-# PostgreSQL для тестов (порт 5433). Параметры durability ослаблены ТОЛЬКО для тестовой БД (скорость на ноутбуке/Windows);
-# в рабочем стенде (deploy/compose.demo.yml) используются настройки PostgreSQL по умолчанию.
+# Единый Docker Compose для развёртывания координатора LabCrawler одной командой:
+#   docker compose up -d --build
+# Локальные агенты и mock здесь не запускаются: удалённые агенты разворачиваются по SSH через Ansible прямо из веб-интерфейса.
+name: labcrawler
+
+x-app: &app
+  build: { context: ., dockerfile: deploy/Dockerfile, target: app }
+  image: labcrawler/app:1.0.0
+  restart: unless-stopped
+
+x-coordinator: &coordinator
+  <<: *app
+  command: ["python", "-m", "lc_coordinator.serve"]
+  environment: &coordinator-env
+    DATABASE_URL_FILE: /run/secrets/database_url
+    LC_SESSION_SECRET_FILE: /run/secrets/session_secret
+    LC_SIGNING_KEY_FILE: /run/secrets/signing_key
+    LC_AGENT_SIGNING: required
+    LC_AGENT_DEPLOY_MODE: ansible
+    LC_SSH_KNOWN_HOSTS: /run/secrets/known_hosts
+    LC_SSH_KNOWN_HOSTS_EXTRA: /home/lc/state/known_hosts
+    LC_PUBLIC_URL: ${LC_PUBLIC_URL:-https://coordinator-tls:8443}
+    LC_AGENT_CA_FILE: /ca/root.crt
+    LC_HOOK_ALLOWED_HOSTS: ""
+    LC_FORWARDED_IPS: "*"
+    LC_COORDINATOR_TS_IP: ${LC_COORDINATOR_TS_IP:-}
+    LC_TAILSCALE_AUTHKEY: ${LC_TAILSCALE_AUTHKEY:-}
+  volumes:
+    - lc_secrets:/run/secrets:ro
+    - ca_public:/ca:ro
+    - lc_state:/home/lc/state
+  networks: [db, backend, frontend]
+  depends_on:
+    bootstrap: { condition: service_completed_successfully }
+
 services:
+  init-secrets:
+    <<: *app
+    restart: "no"
+    user: "0:0"
+    entrypoint: ["python", "-c"]
+    command:
+      - |
+        import os, pathlib, secrets, asyncssh
+        sec, st = pathlib.Path("/secrets"), pathlib.Path("/state")
+        sec.mkdir(parents=True, exist_ok=True)
+        st.mkdir(parents=True, exist_ok=True)
+        def put(name, data, mode):
+            p = sec / name
+            if not p.exists():
+                p.write_text(data, encoding="utf-8")
+            os.chmod(p, mode)
+            os.chown(p, 10001, 10001)
+        if not (sec / "db_password").exists():
+            pw = secrets.token_urlsafe(24)
+            put("db_password", pw, 0o444)
+            put("database_url", f"postgresql+psycopg://lc:{pw}@postgres:5432/lc", 0o400)
+        else:
+            os.chmod(sec / "db_password", 0o444)
+            os.chown(sec / "db_password", 10001, 10001)
+            if (sec / "database_url").exists():
+                os.chmod(sec / "database_url", 0o400)
+                os.chown(sec / "database_url", 10001, 10001)
+        for name in ("session_secret", "signing_key"):
+            put(name, secrets.token_urlsafe(48), 0o400)
+        if not (sec / "worker-key").exists():
+            k = asyncssh.generate_private_key("ssh-ed25519")
+            put("worker-key", k.export_private_key().decode(), 0o400)
+            put("worker-key.pub", k.convert_to_public().export_public_key().decode().strip() + " lc-coordinator\n", 0o644)
+        else:
+            os.chmod(sec / "worker-key", 0o400)
+            os.chown(sec / "worker-key", 10001, 10001)
+        put("known_hosts", "", 0o644)
+        kh = st / "known_hosts"
+        if not kh.exists():
+            kh.write_text("", encoding="utf-8")
+        os.chmod(kh, 0o644)
+        os.chown(kh, 10001, 10001)
+        os.chown(st, 10001, 10001)
+        print("secrets ready")
+    volumes:
+      - lc_secrets:/secrets
+      - lc_state:/state
+
   postgres:
     image: postgres:16
-    command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off",
-              "-c", "shared_buffers=256MB", "-c", "max_connections=200"]
+    restart: unless-stopped
     environment:
       POSTGRES_USER: lc
-      POSTGRES_PASSWORD: lc
-      POSTGRES_DB: lc_test
-    ports: ["5433:5432"]
+      POSTGRES_DB: lc
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    volumes:
+      - lc_pgdata:/var/lib/postgresql/data
+      - lc_secrets:/run/secrets:ro
+    networks: [db]
+    depends_on:
+      init-secrets: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lc -d lc"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    <<: *app
+    restart: "no"
+    command: ["python", "-m", "lc_coordinator.cli", "migrate"]
+    environment: { DATABASE_URL_FILE: /run/secrets/database_url }
+    volumes: [lc_secrets:/run/secrets:ro]
+    networks: [db]
+    depends_on: { postgres: { condition: service_healthy } }
+
+  bootstrap:
+    <<: *app
+    restart: "no"
+    user: "0:0"
+    command: ["python", "-m", "lc_coordinator.cli", "bootstrap-demo", "--agents", "0", "--out-dir", "/demo"]
+    environment:
+      DATABASE_URL_FILE: /run/secrets/database_url
+      LC_DEMO_PASSWORD: ${LC_DEMO_PASSWORD:-LabCrawler2026}
+    volumes:
+      - lc_secrets:/run/secrets:ro
+      - demo:/demo
+    networks: [db]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+
+  coordinator-1:
+    <<: *coordinator
+    hostname: coordinator-1
+    environment: { <<: *coordinator-env, LC_NODE_ID: coordinator-1 }
+
+  coordinator-2:
+    <<: *coordinator
+    hostname: coordinator-2
+    environment: { <<: *coordinator-env, LC_NODE_ID: coordinator-2 }
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["8443:443", "8080:80"]
+    environment:
+      LC_EXTRA_SITE_ADDRS: ${LC_EXTRA_SITE_ADDRS:-127.0.0.1:443}
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    networks:
+      frontend: {}
+      backend: { aliases: [coordinator-tls] }
+    depends_on: [coordinator-1, coordinator-2]
+
+  ca-publisher:
+    image: caddy:2
+    restart: unless-stopped
+    entrypoint: ["sh", "-c", "while [ ! -s /data/caddy/pki/authorities/local/root.crt ]; do sleep 1; done; cp /data/caddy/pki/authorities/local/root.crt /public/root.crt; chmod 644 /public/root.crt; exec tail -f /dev/null"]
+    volumes:
+      - caddy_data:/data:ro
+      - ca_public:/public
+    networks: [backend]
+
+networks:
+  db: { internal: true }
+  backend: { internal: true }
+  frontend: {}
+
+volumes:
+  lc_pgdata: {}
+  lc_secrets: {}
+  lc_state: {}
+  caddy_data: {}
+  ca_public: {}
+  demo: {}

@@ -14,6 +14,8 @@
     <div class="srv-acts">
       {% if not online %}{{ act('/ui/workers/' ~ (w.id) ~ '/deploy', 'Подключить агента', cls='primary', title='Подключиться по SSH, установить и запустить агента') }}{% endif %}
       {{ act('/ui/ssh/' ~ (w.id) ~ '/connect', '>_ SSH', title='Открыть SSH-консоль этого сервера (подключение — по нажатию)') }}
+      {{ act('/ui/workers/' ~ (w.id) ~ '/delete', 'Удалить', cls='danger', title='Удалить сервер из списка',
+             confirm='Удалить сервер «' ~ w.name ~ '» (' ~ (w.host or w.addr or '') ~ ')? История заданий и записи в журнале сохранятся; активные блоки вернутся в очередь.', yes='Да, удалить') }}
     </div>
     {% endif %}
   </header>

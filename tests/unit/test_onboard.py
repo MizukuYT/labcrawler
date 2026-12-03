@@ -279,7 +279,7 @@ def test_helpers_parse_probe_known_hosts_and_hosts_command():
     assert ob.has_entry("[10.0.0.6]:2222 ssh-ed25519 BBB", "10.0.0.6", 2222) and not ob.has_entry("[10.0.0.6]:2222 ssh-ed25519 BBB", "10.0.0.6", 22)
     assert not ob.has_entry("", "h", 22) and not ob.has_entry("# 10.0.0.5 ssh-ed25519 A", "10.0.0.5", 22)
     cmd = ob.hosts_cmd("100.80.123.94", "coordinator-tls")
-    assert "100.80.123.94 coordinator-tls mock" in cmd and "sed -i" in cmd and ">> /etc/hosts" in cmd
+    assert "100.80.123.94 coordinator-tls" in cmd and "sed -i" in cmd and ">> /etc/hosts" in cmd and "mock" not in cmd
     assert "https://1.2.3.4:8443/api/health" in ob.health_cmd("https://1.2.3.4:8443/api/health")
     assert "'Host':'coordinator-tls'" in shlex.split(ob.health_cmd("https://1.2.3.4:8443/api/health", host_header="coordinator-tls"))[-1]
 
@@ -437,7 +437,7 @@ def test_bootstrap_script_contains_bundle_token_ca_and_optional_hosts_entry():
         requirements=bd.AGENT_REQUIREMENTS, coordinator_ip="100.80.123.94")
     assert script.startswith("#!/bin/sh\nset -eu\n")
     assert "tok-abc-123" in script and "BEGIN CERTIFICATE" in script and build in script
-    assert "100.80.123.94 coordinator-tls mock" in script
+    assert "100.80.123.94 coordinator-tls" in script and "coordinator-tls mock" not in script
     assert "systemctl --user daemon-reload" in script and "nohup setsid ./run-agent.sh" in script
     assert "local_build_id()" in script
 

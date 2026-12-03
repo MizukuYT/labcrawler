@@ -12,6 +12,7 @@
   <a class="card tile" href="/traces"><strong>Трассировки</strong><span class="muted">Путь запросов между координатором и агентами (дополнительное задание).</span></a>
   {% if user.role >= Role.administrator %}
   <a class="card tile" href="/system"><strong>Система</strong><span class="muted">Кластер координаторов, автообновление агентов, квоты, уведомления (дополнительные задания).</span></a>
+  <a class="card tile" href="/users"><strong>Пользователи</strong><span class="muted">Добавление и удаление пользователей, изменение ролей и сброс паролей.</span></a>
   {% endif %}
 </div>
 {% endblock %}

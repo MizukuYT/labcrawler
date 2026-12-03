@@ -390,3 +390,92 @@ def test_simple_job_splits_a_small_range_into_blocks_for_every_server(lc_app, en
     with Session(engine) as s:
         job = s.query(m.Job).one()
         assert job.chunk_size == 56
+
+
+def test_delete_worker_button_confirms_releases_chunks_closes_alerts_and_preserves_history(lc_app, engine):
+    from types import SimpleNamespace
+    from lc_coordinator.services import alerts as alertsvc
+    from lc_coordinator.services import jobs as jobsvc
+
+    jid, wid = seed_dashboard(engine)
+    with Session(engine) as s:
+        old = datetime.now(timezone.utc) - timedelta(hours=1)
+        s.get(m.Job, jid).started_at = old
+        for row in s.query(m.Item).filter_by(job_id=jid):
+            row.updated_at = old
+        it = s.query(m.Item).filter_by(job_id=jid, external_id=0).one()
+        dl = m.Download(item_id=it.id, worker_id=wid, attempt=1, status="completed")
+        s.add(dl)
+        s.flush()
+        s.add(m.FileRec(download_id=dl.id, storage_path="/data/videos/00/0.mp4", size=123, server_name="w1"))
+        s.add(m.Event(level="ALERT", component="coordinator", op="alert.open", worker_id=wid,
+                      error_code="heartbeat_lost", result="open", message="w1: нет heartbeat",
+                      data={"key": "heartbeat_lost:w1", "code": "heartbeat_lost", "subject": "w1"}))
+        s.add(m.Event(level="ALERT", component="coordinator", op="alert.open", job_id=jid,
+                      error_code="job_stalled", result="open", message="задание не движется",
+                      data={"key": f"job_stalled:{jid}", "code": "job_stalled", "subject": str(jid)}))
+        w2_id = s.query(m.Worker).filter_by(name="w2").one().id
+        s.commit()
+
+    cv, _ = login_form(lc_app, "viewer")
+    co, _ = login_form(lc_app, "operator")
+    ca, _ = login_form(lc_app, "administrator")
+
+    # наблюдателю и оператору кнопка удаления недоступна и маршрут закрыт 403
+    for c in (cv, co):
+        assert "/delete" not in c.get("/workers").text
+        assert c.post(f"/ui/workers/{wid}/delete", headers={"X-CSRF-Token": csrf_of(c)}).status_code == 403
+
+    # без CSRF удаление отклоняется
+    assert ca.post(f"/ui/workers/{wid}/delete").status_code == 403
+
+    # администратор видит кнопку удаления и на карточке списка /workers (и online, и offline), и на /workers/{id}
+    for path in ("/workers", f"/workers/{wid}"):
+        page = ca.get(path).text
+        assert "<details" not in page and "<script" not in page.lower()
+        assert page.count(">Удалить</a>") >= (3 if path == "/workers" else 1)
+
+    detail_html = ca.get(f"/workers/{wid}").text
+    m_conf = re.search(r'<a class="btn danger" href="(/confirm\?p=[^"]+)"[^>]*>Удалить</a>', detail_html)
+    assert m_conf
+    ask_url = m_conf.group(1).replace("&amp;", "&")
+    ask = ca.get(ask_url)
+    assert ask.status_code == 200 and "Вы уверены?" in ask.text and "Да, удалить" in ask.text
+    assert "w1" in ask.text and "refresh" not in ask.text and f'action="/ui/workers/{wid}/delete"' in ask.text
+
+    # удаление со страницы /workers/{id} возвращает на /workers (не на удалённый 404 URL)
+    r = ca.post(f"/ui/workers/{wid}/delete",
+                data={"_csrf": csrf_of(ca), "_back": f"/workers/{wid}"},
+                headers={"Referer": "https://testserver" + ask_url})
+    assert r.status_code == 303 and r.headers["location"].startswith("/workers?flash=") and "fok=1" in r.headers["location"]
+    assert ca.get(f"/workers/{wid}").status_code == 404
+    assert f"/ui/workers/{wid}/" not in ca.get("/workers").text
+
+    # повторное удаление или несуществующий сервер — 404, без падения
+    assert ca.post(f"/ui/workers/{wid}/delete", headers={"X-CSRF-Token": csrf_of(ca)}).status_code == 404
+
+    with Session(engine) as s:
+        assert s.get(m.Worker, wid) is None
+        assert s.query(m.JobWorker).filter_by(worker_id=wid).count() == 0
+        assert s.query(m.WorkerMetric).filter_by(worker_id=wid).count() == 0
+        ch = s.query(m.RangeChunk).filter_by(job_id=jid).one()
+        assert ch.status == "queued" and ch.leased_by is None and ch.lease_expires_at is None and ch.attempt == 2
+        assert s.query(m.Item).filter_by(job_id=jid).count() == 5                    # статистика и результаты сохранены
+        assert s.query(m.FileRec).one().server_name == "w1"                          # запись о скачанном файле сохранена
+        alerts = alertsvc.open_alerts(s)
+        assert [a.error_code for a in alerts] == ["job_stalled"]                      # алерт воркера закрыт, алерт задания не тронут
+        assert s.query(m.AuditLog).filter_by(action="server.delete").count() == 1
+        assert s.query(m.Event).filter_by(op="server.delete").count() == 1
+        assert s.query(m.Event).filter_by(op="lease.released").count() == 1
+
+        # удаление последнего сервера с активной арендой переводит pausing-задание в paused
+        jobsvc.get_job(s, jid, lock=True)
+        w2 = s.get(m.Worker, w2_id)
+        ch.status, ch.leased_by = "leased", w2.id
+        ch.lease_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+        jobsvc.pause(s, jid)
+        assert s.get(m.Job, jid).state == "pausing"
+        from lc_coordinator.services import workers as wsvc
+        wsvc.delete_worker(s, w2.id, user=SimpleNamespace(id=1, username="admin"), ip="127.0.0.1")
+        s.commit()
+        assert s.get(m.Job, jid).state == "paused"

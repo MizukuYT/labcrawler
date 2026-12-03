@@ -29,7 +29,9 @@ from lc_coordinator.security import (
 )
 from lc_coordinator.services import jobs as svc
 from lc_coordinator.services import library as libsvc
+from lc_coordinator.services import users as usersvc
 from lc_coordinator.services import viewmodels as vm
+from lc_coordinator.services import workers as wsvc
 from lc_coordinator.services.audit import audit
 from lc_coordinator.web import sshconsole as sshc
 
@@ -1172,7 +1174,7 @@ def _system_ctx(s: Session) -> dict:
 @router.get("/system", response_class=HTMLResponse)
 def system_page(request: Request, user: CurrentUser = Depends(need(Role.administrator)), s: Session = Depends(get_session)):
     body = frag(request, "f_system.html", user, **_system_ctx(s), self_node=getattr(request.app.state, "node_id", ""))
-    return render(request, "system.html", user, page="system", frag=body)
+    return render(request, "system.html", user, page="system", tab="system", frag=body)
 
 
 @router.get("/ui/f/system", response_class=HTMLResponse)
@@ -1278,6 +1280,84 @@ def ui_channel_action(cid: int, action: str, request: Request, user: CurrentUser
     return _ok("Готово", reload=True)
 
 
+# ----------------------------------------------------------------- управление пользователями и уровнями доступа
+
+@router.get("/users", response_class=HTMLResponse)
+def users_page(request: Request, user: CurrentUser = Depends(need(Role.administrator)), s: Session = Depends(get_session)):
+    resp = render(request, "users.html", user, page="users", tab="users",
+                  users=usersvc.list_users(s), roles=usersvc.ROLE_INFO)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+class UserCreateBody(BaseModel):
+    username: str = ""
+    role: str = "viewer"
+    password: str = ""
+
+
+@router.post("/ui/users/create")
+def ui_user_create(req: UserCreateBody, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
+                   s: Session = Depends(get_session)):
+    try:
+        u = usersvc.create_account(s, username=req.username, password=req.password, role_name=req.role,
+                                   actor=user, ip=_ip(request))
+        s.commit()
+    except HTTPException as e:
+        s.rollback()
+        return _err(str(e.detail), e.status_code)
+    return _ok(f"Пользователь {u.username} ({req.role.strip()}) добавлен", reload=True)
+
+
+class UserRoleBody(BaseModel):
+    role: str = ""
+
+
+@router.post("/ui/users/{user_id}/role")
+def ui_user_role(user_id: int, req: UserRoleBody, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
+                 s: Session = Depends(get_session)):
+    try:
+        res = usersvc.change_role(s, user_id, req.role, actor=user, ip=_ip(request))
+        s.commit()
+    except HTTPException as e:
+        s.rollback()
+        return _err(str(e.detail), e.status_code)
+    return _ok(f"Уровень доступа для {res['username']} изменён: {usersvc.ROLE_TITLES.get(res['to'], res['to'])}", reload=True)
+
+
+class UserResetPwBody(BaseModel):
+    password: str = ""
+
+
+@router.post("/ui/users/{user_id}/reset-password")
+def ui_user_reset_password(user_id: int, req: UserResetPwBody, request: Request,
+                           user: CurrentUser = Depends(need(Role.administrator)), s: Session = Depends(get_session)):
+    try:
+        target, generated = usersvc.reset_password(s, user_id, req.password, actor=user, ip=_ip(request))
+        s.commit()
+    except HTTPException as e:
+        s.rollback()
+        return _err(str(e.detail), e.status_code)
+    if generated is not None:
+        resp = render(request, "user_password.html", user, page="users", tab="users",
+                      target_name=target.username, generated=generated)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+    return _ok(f"Пароль пользователя {target.username} обновлён", reload=True)
+
+
+@router.post("/ui/users/{user_id}/delete")
+def ui_user_delete(user_id: int, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
+                   s: Session = Depends(get_session)):
+    try:
+        res = usersvc.delete_account(s, user_id, actor=user, ip=_ip(request))
+        s.commit()
+    except HTTPException as e:
+        s.rollback()
+        return _err(str(e.detail), e.status_code)
+    return _ok(f"Пользователь {res['username']} удалён", reload=True)
+
+
 # ----------------------------------------------------------------- управление сервером по SSH из интерфейса
 
 @router.post("/ui/workers/{worker_id}/check")
@@ -1313,3 +1393,20 @@ def ui_worker_rotate(worker_id: uuid.UUID, request: Request, user: CurrentUser =
 
     r = wapi.rotate_token(worker_id, request, user, s)
     return _ok("Токен отозван. Новый токен регистрации показан ниже (один раз).", enrollment_token=r["enrollment_token"])
+
+
+@router.post("/ui/workers/{worker_id}/delete")
+def ui_worker_delete(worker_id: uuid.UUID, request: Request, user: CurrentUser = Depends(need(Role.administrator)),
+                     s: Session = Depends(get_session)):
+    try:
+        res = wsvc.delete_worker(s, worker_id, user=user, ip=_ip(request))
+        s.commit()
+    except HTTPException as e:
+        s.rollback()
+        return _err(str(e.detail), e.status_code)
+    msg = f"Сервер {res['name']} удалён"
+    if res["released_chunks"]:
+        msg += f" (возвращено блоков в очередь: {res['released_chunks']})"
+    if res["files"]:
+        msg += f"; в библиотеке остались записи о {res['files']} файлах этого сервера"
+    return _ok(msg, redirect="/workers")

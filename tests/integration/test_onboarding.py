@@ -261,14 +261,17 @@ def test_self_enroll_command_issues_token_and_serves_bootstrap_script(lc_app, en
     boot = ca.get(f"/api/workers/{wid}/bootstrap", params={"coordinator_url": "https://coordinator-tls:8443",
                                                             "coordinator_ip": "100.80.123.94", "use_ca": 0},
                   headers={"Authorization": f"Bearer {tok}"})
-    assert boot.status_code == 200 and boot.text.startswith("#!/bin/sh") and tok in boot.text and "100.80.123.94 coordinator-tls mock" in boot.text
+    assert boot.status_code == 200 and boot.text.startswith("#!/bin/sh") and tok in boot.text and "100.80.123.94 coordinator-tls" in boot.text
 
 
 def test_default_tailscale_authkey_is_used_when_form_leaves_it_blank(lc_app, engine, flow):
+    from datetime import datetime, timezone
+
     lc_app.state.settings.tailscale_authkey = "tskey-auth-env-987654321"
     with Session(engine) as s:
         s.add(m.Worker(name="worker-1", host="100.86.100.69", status="online", ssh_port=22, ssh_user="downloader",
-                       ssh_key_ref="/run/secrets/worker-key", storage_path="/data/videos"))
+                       ssh_key_ref="/run/secrets/worker-key", storage_path="/data/videos",
+                       last_heartbeat_at=datetime.now(timezone.utc)))
         s.commit()
     ca, _ = login_form(lc_app, "administrator")
     assert "задан на сервере координатора" in ca.get("/workers/new").text
@@ -276,5 +279,6 @@ def test_default_tailscale_authkey_is_used_when_form_leaves_it_blank(lc_app, eng
     assert r.status_code == 303 and flow["kw"]["tailscale_key"] == "tskey-auth-env-987654321"
     assert [j.name for j in flow["kw"]["auto_jumps"]] == ["worker-1"]
 
-    r_cmd = form(ca, "/ui/servers/enroll-command", {"name": "teacher-auto"}, referer="https://testserver/workers/new")
+    r_cmd = form(ca, "/ui/servers/enroll-command", {"name": "teacher-auto", "coordinator_url": "https://coordinator-tls:8443"},
+                 referer="https://testserver/workers/new")
     assert r_cmd.status_code == 200 and "tskey-auth-env-987654321" in r_cmd.text

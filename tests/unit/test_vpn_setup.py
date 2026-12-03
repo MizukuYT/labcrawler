@@ -11,7 +11,7 @@ spec.loader.exec_module(vpn)
 def test_join_command_installs_joins_and_points_coordinator_name_to_the_laptop():
     cmd = vpn.remote_join_command("worker-1", "tskey-auth-abc", "100.64.0.9")
     assert "pkgs.tailscale.com/stable/$ID/$VERSION_CODENAME" in cmd and "install.sh" not in cmd and "tailscale up --authkey=tskey-auth-abc --hostname=worker-1 --accept-dns=false" in cmd
-    assert "100.64.0.9 coordinator-tls mock" in cmd and "sed -i '/coordinator-tls/d' /etc/hosts" in cmd
+    assert "100.64.0.9 coordinator-tls" in cmd and "mock" not in cmd and "sed -i '/coordinator-tls/d' /etc/hosts" in cmd
     assert cmd.rstrip().endswith("tailscale ip -4 | head -1")
     assert "dpkg --configure -a" in cmd and cmd.index("dpkg --configure -a") < cmd.index("install -y tailscale")    # прерванный apt не мешает
     assert "sudo -v || exit 1" in cmd and cmd.index("sudo -v") < cmd.index("curl")       # пароль спрашивается один раз до загрузок

@@ -19,13 +19,14 @@
     <a href="/jobs" {% if page == 'jobs' %}class="active"{% endif %}>Задания</a>
     <a href="/library" {% if page == 'library' %}class="active"{% endif %}>Библиотека</a>
     <div class="dropdown">
-      <a href="/more" class="dd-toggle{% if page in ('more', 'items', 'logs', 'audit', 'traces', 'trace', 'system') %} active{% endif %}" aria-haspopup="true">Ещё <span class="caret" aria-hidden="true">▾</span></a>
+      <a href="/more" class="dd-toggle{% if page in ('more', 'items', 'logs', 'audit', 'traces', 'trace', 'system', 'users') %} active{% endif %}" aria-haspopup="true">Ещё <span class="caret" aria-hidden="true">▾</span></a>
       <div class="dd-menu" role="menu" aria-label="Дополнительные разделы">
         <a role="menuitem" href="/items">Результаты</a>
         <a role="menuitem" href="/logs">Журнал событий</a>
         {% if user.role >= Role.administrator %}<a role="menuitem" href="/audit">Аудит</a>{% endif %}
         <a role="menuitem" href="/traces">Трассировки</a>
         {% if user.role >= Role.administrator %}<a role="menuitem" href="/system">Система</a>{% endif %}
+        {% if user.role >= Role.administrator %}<a role="menuitem" href="/users">Пользователи</a>{% endif %}
       </div>
     </div>
   </nav>

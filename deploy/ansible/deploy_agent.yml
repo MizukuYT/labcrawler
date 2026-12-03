@@ -1,0 +1,172 @@
+---
+- name: Удалённое развёртывание контейнера агента LabCrawler
+  hosts: targets
+  gather_facts: false
+
+  tasks:
+    - name: Проверка окружения и Docker на сервере
+      ansible.builtin.shell: |
+        python3 -c 'import json,os,pwd,shutil,subprocess,sys
+        st = sys.argv[1] if len(sys.argv) > 1 else "/data/videos"
+        rw = os.path.isdir(st) and os.access(st, os.W_OK)
+        if not rw and not os.path.exists(st):
+          try:
+            os.makedirs(st, exist_ok=True)
+            rw = os.access(st, os.W_OK)
+          except OSError:
+            pass
+        uid = os.getuid()
+        print(json.dumps({
+          "user": pwd.getpwuid(uid).pw_name,
+          "uid": str(uid),
+          "gid": str(os.getgid()),
+          "home": os.path.expanduser("~"),
+          "has_docker": "yes" if shutil.which("docker") else "no",
+          "docker_ok": "yes" if subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0 else "no",
+          "storage_rw": "yes" if rw else "no",
+        }))' {{ storage_path | quote }}
+      changed_when: false
+      register: probe_raw
+
+    - name: Разбор параметров удалённого хоста
+      ansible.builtin.set_fact:
+        lc_probe: "{{ probe_raw.stdout | from_json }}"
+
+    - name: Определение каталогов и прав Docker
+      ansible.builtin.set_fact:
+        lc_agent_dir: "{{ '/opt/lc-agent' if lc_probe.uid == '0' else (lc_probe.home + '/lc-agent') }}"
+        lc_need_docker_become: "{{ (lc_probe.uid != '0') and (lc_probe.docker_ok != 'yes') }}"
+
+    - name: Установка Docker на Ubuntu/Debian (если отсутствует)
+      become: true
+      ansible.builtin.shell: |
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get -o DPkg::Lock::Timeout=120 update -qq
+        apt-get -o DPkg::Lock::Timeout=120 install -y -qq docker.io ca-certificates
+        systemctl enable --now docker >/dev/null 2>&1 || service docker start >/dev/null 2>&1 || true
+      when: lc_probe.has_docker != 'yes'
+
+    - name: Запуск службы Docker (если остановлена)
+      become: true
+      ansible.builtin.shell: |
+        systemctl enable --now docker >/dev/null 2>&1 || service docker start >/dev/null 2>&1 || true
+      when: lc_probe.has_docker == 'yes' and lc_probe.docker_ok != 'yes'
+
+    - name: Добавление пользователя в группу docker
+      become: true
+      ansible.builtin.shell: "usermod -aG docker {{ lc_probe.user | quote }}"
+      when: lc_probe.uid != '0' and lc_probe.docker_ok != 'yes'
+
+    - name: Подготовка рабочего каталога агента
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ lc_agent_dir }}"
+        - "{{ lc_agent_dir }}/state"
+        - "{{ lc_agent_dir }}/build"
+
+    - name: Подготовка каталога видео (без повышения прав, если уже доступен)
+      ansible.builtin.file:
+        path: "{{ storage_path }}"
+        state: directory
+        mode: "0755"
+      when: lc_probe.storage_rw == 'yes'
+
+    - name: Создание каталога видео с правами пользователя (при необходимости sudo)
+      become: true
+      ansible.builtin.file:
+        path: "{{ storage_path }}"
+        state: directory
+        owner: "{{ lc_probe.user }}"
+        group: "{{ lc_probe.gid }}"
+        mode: "0755"
+      when: lc_probe.storage_rw != 'yes'
+
+    - name: Сброс старой регистрации при выпуске нового токена
+      ansible.builtin.file:
+        path: "{{ lc_agent_dir }}/state/state.json"
+        state: absent
+      when: has_token | bool
+
+    - name: Передача пакета агента и конфигурации сборки
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ lc_agent_dir }}/build/{{ item.dest }}"
+        mode: "0644"
+      loop:
+        - { src: "{{ dockerfile_path }}", dest: "Dockerfile" }
+        - { src: "{{ requirements_path }}", dest: "requirements.txt" }
+        - { src: "{{ bundle_path }}", dest: "bundle.tar.gz" }
+
+    - name: Передача корневого сертификата координатора
+      ansible.builtin.copy:
+        src: "{{ ca_path }}"
+        dest: "{{ lc_agent_dir }}/ca.crt"
+        mode: "0644"
+      when: use_ca | bool
+
+    - name: Передача одноразового токена регистрации
+      ansible.builtin.copy:
+        src: "{{ token_path }}"
+        dest: "{{ lc_agent_dir }}/enroll.token"
+        mode: "0600"
+      when: has_token | bool
+      no_log: true
+
+    - name: Сборка Docker-образа агента на удалённом сервере
+      become: "{{ lc_need_docker_become | bool }}"
+      ansible.builtin.command:
+        argv:
+          - docker
+          - build
+          - -t
+          - "labcrawler/remote-agent:{{ build_id }}"
+          - -t
+          - "labcrawler/remote-agent:latest"
+          - "{{ lc_agent_dir }}/build"
+
+    - name: Остановка прежнего контейнера агента
+      become: "{{ lc_need_docker_become | bool }}"
+      ansible.builtin.shell: "docker rm -f lc-agent >/dev/null 2>&1 || true"
+      changed_when: true
+
+    - name: Запуск контейнера агента lc-agent
+      become: "{{ lc_need_docker_become | bool }}"
+      ansible.builtin.command:
+        argv: >-
+          {{
+            [
+              'docker', 'run', '-d',
+              '--name', 'lc-agent',
+              '--restart', 'unless-stopped',
+              '--network', 'host',
+              '--user', lc_probe.uid + ':' + lc_probe.gid,
+              '-v', lc_agent_dir + '/state:/state',
+              '-v', storage_path + ':' + storage_path,
+            ]
+            + (['-v', lc_agent_dir + '/ca.crt:/etc/lc-agent/ca.crt:ro'] if (use_ca | bool) else [])
+            + (['-v', lc_agent_dir + '/enroll.token:/etc/lc-agent/enroll.token:ro'] if (has_token | bool) else [])
+            + [
+              'labcrawler/remote-agent:' + build_id,
+              '--coordinator', coordinator_url,
+              '--name', agent_name,
+              '--state-dir', '/state',
+              '--storage', storage_path,
+            ]
+            + (['--ca-file', '/etc/lc-agent/ca.crt'] if (use_ca | bool) else [])
+            + (['--enroll-token-file', '/etc/lc-agent/enroll.token'] if (has_token | bool) else [])
+          }}
+
+    - name: Проверка, что контейнер агента запущен
+      become: "{{ lc_need_docker_become | bool }}"
+      ansible.builtin.shell: |
+        sleep 2
+        st=$(docker inspect -f '{{ '{{.State.Running}}' }}' lc-agent 2>/dev/null || echo false)
+        if [ "$st" != "true" ]; then
+          docker logs --tail 25 lc-agent 2>&1 || true
+          exit 1
+        fi
+        echo "running=true"
+      changed_when: false

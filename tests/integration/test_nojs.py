@@ -85,7 +85,7 @@ def test_every_page_is_script_free(lc_app, engine):
     jid, wid = seed_dashboard(engine)
     ca, _ = login_form(lc_app, "administrator")
     for path in ("/", "/workers", f"/workers/{wid}", "/workers/new", "/jobs", f"/jobs/{jid}", "/items", "/library", "/logs", "/audit",
-                 "/system", "/traces", "/ssh", f"/ssh/{wid}", "/login"):
+                 "/system", "/users", "/traces", "/ssh", f"/ssh/{wid}", "/login"):
         r = ca.get(path)
         assert r.status_code == 200, path
         low = r.text.lower()

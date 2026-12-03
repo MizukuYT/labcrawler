@@ -58,6 +58,23 @@ def open_alerts(s: Session) -> list[m.Event]:
     return sorted(out, key=lambda e: e.id, reverse=True)
 
 
+def resolve_worker(s: Session, worker_id, name: str) -> int:
+    """Закрывает все открытые предупреждения удаляемого сервера, чтобы они не зависли на панели."""
+    closed = 0
+    for e in open_alerts(s):
+        d = e.data or {}
+        same_worker = e.worker_id == worker_id or (
+            d.get("subject") == name and e.error_code not in ("job_stalled", "parse_error_rate")
+        )
+        if not same_worker:
+            continue
+        emit_event(s, level="INFO", op="alert.resolve", message=f"снято (сервер удалён): {e.message}",
+                   job_id=e.job_id, worker_id=worker_id, error_code=e.error_code, result="resolved",
+                   data={"key": d.get("key"), "code": e.error_code, "subject": name})
+        closed += 1
+    return closed
+
+
 def evaluate(s: Session, now: datetime | None = None) -> int:
     """Проверить все правила; вернуть число изменений (открытий/закрытий)."""
     now = now or db_now(s)

@@ -174,6 +174,7 @@ def new_sources(tmp_path):
 
 async def test_agent_is_installed_over_ssh_works_updates_itself_and_rolls_back(
         host, coord, public_mock, clients, engine, tmp_path, new_sources, monkeypatch):
+    monkeypatch.setenv("LC_AGENT_DEPLOY_MODE", "ssh_venv")
     local_mock, mock_in_container = public_mock
     await conf_mock(local_mock, file_size=40_000)
     jid = create_job(clients, host, mock_in_container, host.client_key)

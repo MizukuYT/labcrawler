@@ -2,39 +2,80 @@
 
 ## Требования
 
-* Docker Desktop / Docker Engine 24+ с `docker compose` (демонстрационный стенд), либо Python 3.10+ и PostgreSQL 16 (ручная установка);
-* ~2 ГБ свободного места под образы и тестовые файлы.
+* **Ubuntu Linux 24.04 LTS+** (актуальный релиз Ubuntu Server / Desktop) с установленным Docker Engine 24+ и плагином `docker compose`;
+* Для удалённых воркеров — отдельные виртуальные машины / серверы Linux (рекомендуется 3 ВМ на Ubuntu для проверки распределённой работы) с запущенным `sshd` и сетевой связностью с хостом координатора по портам `22` (от координатора к ВМ) и `8443` (от ВМ к координатору);
+* ~2 ГБ свободного места под образы Docker.
 
-## 1. Быстрый старт: демонстрационный стенд (Docker Compose)
+## 1. Развёртывание координатора на Ubuntu (одной командой)
+
+### 1.1. Установка Docker Engine и Compose (если ещё не установлены)
 
 ```bash
-python -m venv .venv && .venv/Scripts/pip install -e ".[dev]"      # Linux/macOS: .venv/bin/pip
-python scripts/gen_secrets.py                                       # секреты в secrets/ (в .gitignore)
-docker compose -f deploy/compose.demo.yml up -d --build
+sudo apt update && sudo apt install -y ca-certificates curl git ufw
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | \
+  sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+sudo apt update && sudo apt install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+sudo usermod -aG docker "$USER"
+newgrp docker
 ```
 
-Поднимаются: PostgreSQL, одноразовые `migrate` и `bootstrap`, **два экземпляра координатора** (`coordinator-1/2`, высокая
-доступность), TLS-балансировщик Caddy, mock-сервис и три агента (`agent-1/2/3` с 4/8/16 потоками, каждый с `sshd` для
-демонстрации SSH-шлюза). Профиль `advanced` добавляет резервный агент `agent-4`, «чистый» SSH-сервер `sshhost` и S3-хранилище `s3`
-(раздел 24): `LC_DEMO_PROFILE=advanced docker compose -f deploy/compose.demo.yml --profile advanced up -d --build`.
+### 1.2. Запуск стека координатора одной командой
 
-* Интерфейс: **https://localhost:8443** (сертификат внутреннего УЦ Caddy; корневой сертификат:
-  `docker compose -f deploy/compose.demo.yml exec caddy cat /data/caddy/pki/authorities/local/root.crt`).
-* Пароли пользователей `viewer`/`operator`/`administrator` создаются случайно и не печатаются:
-  ```bash
-  docker compose -f deploy/compose.demo.yml run --rm --no-deps --entrypoint cat bootstrap /demo/demo-users.txt
-  ```
-* Mock-сервис: `http://localhost:9000` (админ-API `/_admin/*`, см. [operator-guide.md](operator-guide.md)).
-* Остановка: `docker compose -f deploy/compose.demo.yml down` (`-v` — вместе с данными).
+```bash
+git clone https://github.com/MizukuYT/labcrawler.git
+cd labcrawler
+docker compose up -d --build
+```
 
-Агенты в стенде работают **без root** (sshd стартует от root только для демо), живут в сети без выхода в интернет и видят
-только координатор (`https://coordinator-tls`, проверка сертификата по корневому сертификату Caddy) и mock.
+Что поднимает корневой `docker-compose.yml`:
+* `init-secrets` — одноразовый контейнер, который автоматически генерирует пароль БД, секрет сессий, ключ подписи сообщений агентов (`signing_key`) и Ed25519 SSH-ключ координатора в Docker-томе `lc_secrets`;
+* `postgres` — PostgreSQL 16 (внутренняя сеть `db`);
+* `migrate` и `bootstrap` (`--agents 0`) — применяют миграции БД и создают учётные записи по умолчанию (`administrator`, `operator`, `viewer`, а также `sasha`, `egor`, `stefan` с паролем `LabCrawler2026` или значением `LC_DEMO_PASSWORD`);
+* `coordinator-1` и `coordinator-2` — два экземпляра координатора с режимом установки агентов `LC_AGENT_DEPLOY_MODE=ansible`;
+* `caddy` и `ca-publisher` — TLS-обратный прокси на порту `8443` (HTTP `8080`) и публикатор внутреннего корневого сертификата УЦ.
 
-### Демонстрационный сценарий
+> **Важно:** локальные агенты и `mock`-сервис в рабочем стеке `docker-compose.yml` **не запускаются**. Все агенты разворачиваются только на удалённых машинах.
 
-`python scripts/demo.py` (подробности — [demo-failover.md](demo-failover.md)) проходит 14 шагов раздела 23 спецификации
-и печатает PASS/FAIL по каждому. `python scripts/demo_advanced.py` проходит 15 шагов по дополнительным заданиям раздела 24
-(см. [advanced-features.md](advanced-features.md)).
+Если включён брандмауэр `ufw`, разрешите входящие подключения к веб-интерфейсу и API координатора:
+
+```bash
+sudo ufw allow 8443/tcp
+```
+
+Проверьте готовность сервисов:
+
+```bash
+docker compose ps
+```
+
+Откройте `https://<IP_вашего_хоста>:8443` и войдите под пользователем `administrator` (пароль `LabCrawler2026`). Если используется собственный внешний адрес координатора для агентов, задайте перед запуском `export LC_PUBLIC_URL=https://<IP_или_домен>:8443`.
+
+Остановка: `docker compose down` (с удалением томов и БД: `docker compose down -v`).
+
+### 1.3. Подключение 3 удалённых агентов на ВМ Linux (через SSH + Ansible)
+
+1. На каждой из **3 виртуальных машин Ubuntu** убедитесь, что запущен SSH-сервер (`sudo apt update && sudo apt install -y openssh-server`) и разрешён доступ по SSH (логин/пароль или ключ, от `root` либо пользователя с `sudo`). Узнайте IP-адрес каждой ВМ (`ip -4 addr`).
+2. В веб-интерфейсе координатора перейдите в **Серверы → `+ Добавить агента`**:
+   * задайте имя (`worker-1`, `worker-2`, `worker-3`), IP-адрес, SSH-порт (`22`), имя пользователя (например, `root` или пользователя с `sudo`);
+   * выберите способ входа (**пароль** либо **приватный SSH-ключ**) и нажмите кнопку установки.
+3. На бэкенде координатора запускается **Ansible** (`ansible-playbook deploy/ansible/deploy_agent.yml`), который:
+   * проверяет хост по SSH и при отсутствии автоматически устанавливает `docker.io` на удалённой ВМ;
+   * настраивает каталог воркера, прописывает при необходимости адрес координатора и сертификат УЦ (`ca.crt`), передаёт одноразовый `enroll.token` (`0600`);
+   * собирает на ВМ образ удалённого агента и запускает Docker-контейнер `lc-agent` (`--restart unless-stopped --network host`).
+4. Повторите для `worker-2` и `worker-3` — все три удалённых агента появятся на вкладке **Серверы** со статусом **на связи**.
+
+### 1.4. Проверка с реальным видео Kinescope
+
+1. В разделе **Задания** нажмите создание нового задания.
+2. Оставьте источник `kinescope.io (реальный сервис)` и укажите реальный числовой ID или диапазон ID видео Kinescope (например, `200673499`).
+3. Нажмите запустить — удалённые Docker-агенты на ваших ВМ выполнят реальный разбор метаданных и скачивание видео с `kinescope.io`, а готовые файлы появятся в разделе **Библиотека**.
+
+### Автономная проверка в Docker (`pytest -m docker`)
+
+Для разработчиков сохранена отладочная конфигурация с тестовой БД (`deploy/compose.test.yml`) и расширенным стендом для автотестов (`deploy/compose.demo.yml`).
 
 ## 2. Ручная установка (без контейнеров)
 
@@ -56,8 +97,9 @@ docker compose -f deploy/compose.demo.yml up -d --build
    ```
    Токен регистрации выдаётся при создании сервера (одноразовый). Агент сохраняет свой токен в `state.json` (0600).
    Можно ставить и обновлять агента из интерфейса по SSH (`POST /api/workers/{id}/deploy`, нужен `LC_PUBLIC_URL`; при HTTPS с
-   внутренним УЦ — `LC_AGENT_CA_FILE`): координатор сам загружает пакет агента, создаёт virtualenv на сервере и запускает агента.
-   На сервере нужны только `sshd` и Python 3.10+ с `venv`; пользователь — непривилегированный.
+   внутренним УЦ — `LC_AGENT_CA_FILE`): в режиме `LC_AGENT_DEPLOY_MODE=ansible` (по умолчанию в Docker Compose) координатор
+   запускает Ansible (`deploy/ansible/deploy_agent.yml`) и разворачивает агента на целевой машине в Docker-контейнере `lc-agent`;
+   в режиме `ssh_venv` используется установка в virtualenv.
 
 ### Переменные окружения координатора
 
@@ -112,8 +154,8 @@ docker compose -f deploy/compose.demo.yml up -d --build
 ## 5. Тесты
 
 ```bash
-docker compose up -d postgres                     # PostgreSQL для тестов (порт 5433)
-pytest                                            # модульные, интеграционные, отказоустойчивость
-pytest -m docker                                  # развёртывание в Docker Compose (долго)
-pytest -m load                                    # нагрузочные тесты
+docker compose -f deploy/compose.test.yml up -d postgres   # PostgreSQL для тестов (порт 5433)
+pytest                                                     # модульные, интеграционные, отказоустойчивость
+pytest -m docker                                           # развёртывание в Docker Compose (долго)
+pytest -m load                                             # нагрузочные тесты
 ```

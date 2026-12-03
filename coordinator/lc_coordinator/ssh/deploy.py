@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import os
 import re
 import shlex
 import time
@@ -121,7 +122,16 @@ async def install_or_update_agent(connector, target: SshTarget, *, bundle: bytes
                                   ca_pem: str | None = None, requirements: tuple[str, ...] = (),
                                   remote_dir: str = "lc-agent", python: str = "python3",
                                   pip_args: list[str] | None = None) -> DeployResult:
-    """Загрузить пакет агента, обновить virtualenv и перезапустить агента (systemd --user, запасной вариант — nohup)."""
+    """Загрузить пакет агента, развернуть (через Ansible или venv/systemd) и запустить агента."""
+    from lc_coordinator.ssh.ansible_deploy import ansible_available, deploy_via_ansible
+    from lc_coordinator.ssh.gateway import AsyncsshConnector
+
+    if os.environ.get("LC_AGENT_DEPLOY_MODE", "ansible") != "ssh_venv" and isinstance(connector, AsyncsshConnector) and ansible_available():
+        return await deploy_via_ansible(
+            connector, target, bundle=bundle, build_id=build_id, coordinator_url=coordinator_url,
+            agent_name=agent_name, storage_path=storage_path, enroll_token=enroll_token,
+            ca_pem=ca_pem, requirements=requirements)
+
     res = DeployResult(ok=False, build_id=build_id)
     q = shlex.quote
     base = remote_dir
@@ -214,11 +224,11 @@ def bootstrap_script(*, bundle: bytes, build_id: str, coordinator_url: str, agen
     cname = cu.hostname or ""
     hosts_block = ""
     if coordinator_ip and _IP_OK.match(coordinator_ip) and cname and _HOST_OK.match(cname):
-        hosts_cmd = f"sed -i '/[[:space:]]{cname}\\([[:space:]]\\|$\\)/d' /etc/hosts; echo '{coordinator_ip} {cname} mock' >> /etc/hosts"
+        hosts_cmd = f"sed -i '/[[:space:]]{cname}\\([[:space:]]\\|$\\)/d' /etc/hosts; echo '{coordinator_ip} {cname}' >> /etc/hosts"
         hosts_block = (
             f"if [ \"$(id -u)\" -eq 0 ]; then sh -c {q(hosts_cmd)}; "
             f"elif command -v sudo >/dev/null 2>&1; then sudo sh -c {q(hosts_cmd)}; "
-            f"else echo 'Предупреждение: добавьте в /etc/hosts: {coordinator_ip} {cname} mock' >&2; fi"
+            f"else echo 'Предупреждение: добавьте в /etc/hosts: {coordinator_ip} {cname}' >&2; fi"
         )
     storage_expr = f"STORAGE={q(storage_path)}" if storage_path else 'if [ -w /data/videos ]; then STORAGE=/data/videos; else STORAGE="$HOME/videos"; fi'
     # run_script экранирует storage через shlex.quote, поэтому для динамического пути подставим реальное значение на сервере через __LC_STORAGE__

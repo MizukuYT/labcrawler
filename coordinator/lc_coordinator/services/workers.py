@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime, timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from lc_common.schemas import HeartbeatReq, HeartbeatResp, RegisterReq, RegisterResp
@@ -209,3 +209,51 @@ def patch_worker(s: Session, w: m.Worker, *, user, ip, status: str | None = None
     audit(s, user=user, action="worker.patch", target_type="worker", target_id=w.id, ip=ip, details=changes)
     emit_event(s, op="worker.patch", worker_id=w.id, message=f"изменён сервер {w.name}", data=changes)
     return w
+
+
+def delete_worker(s: Session, worker_id: uuid.UUID, *, user=None, ip: str | None = None) -> dict:
+    """Удалить сервер из реестра: вернуть арендованные блоки в очередь, закрыть алерты и обновить задания.
+
+    История элементов, скачиваний, файлов библиотеки, событий и аудита сохраняется."""
+    from lc_coordinator.services import alerts as alertsvc
+    from lc_coordinator.services import jobs as jobsvc
+
+    w = s.scalars(select(m.Worker).where(m.Worker.id == worker_id).with_for_update()).first()
+    if w is None:
+        raise HTTPException(404, "сервер не найден")
+    wid, name, host = w.id, w.name, w.host
+
+    leased_jids = set(s.scalars(select(m.RangeChunk.job_id).where(
+        m.RangeChunk.leased_by == wid, m.RangeChunk.status == "leased")).all())
+    link_jids = set(s.scalars(select(m.JobWorker.job_id).where(m.JobWorker.worker_id == wid)).all())
+    jobs = [jobsvc.get_job(s, jid, lock=True) for jid in sorted(leased_jids | link_jids)]
+
+    released_rows = s.execute(
+        update(m.RangeChunk)
+        .where(m.RangeChunk.leased_by == wid, m.RangeChunk.status == "leased")
+        .values(status="queued", leased_by=None, lease_expires_at=None, attempt=m.RangeChunk.attempt + 1)
+        .returning(m.RangeChunk.id, m.RangeChunk.job_id)
+    ).all()
+    for cid, jid in released_rows:
+        emit_event(s, level="WARNING", op="lease.released", job_id=jid, chunk_id=cid, worker_id=wid, result="requeued",
+                   message=f"сервер {name} удалён — блок {cid} возвращён в очередь")
+
+    files_cnt = s.scalar(select(func.count()).select_from(m.FileRec).where(
+        m.FileRec.server_name == name, m.FileRec.deleted_at.is_(None))) or 0
+
+    s.execute(delete(m.JobWorker).where(m.JobWorker.worker_id == wid))
+    s.execute(delete(m.WorkerMetric).where(m.WorkerMetric.worker_id == wid))
+    alertsvc.resolve_worker(s, wid, name)
+    s.delete(w)
+    s.flush()
+
+    for job in jobs:
+        job.desired_version += 1
+        refresh_desired(s, job)
+        jobsvc.settle(s, job)
+
+    details = {"name": name, "host": host, "released_chunks": len(released_rows), "files": int(files_cnt)}
+    audit(s, user=user, action="server.delete", target_type="worker", target_id=wid, ip=ip, details=details)
+    emit_event(s, op="server.delete", worker_id=wid, result="deleted",
+               message=f"сервер {name} ({host}) удалён из реестра")
+    return {"id": str(wid), **details}

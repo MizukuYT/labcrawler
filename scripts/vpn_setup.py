@@ -11,7 +11,7 @@
     3. .venv\\Scripts\\python scripts\\vpn_setup.py --server worker-1=192.168.0.91 --server worker-2=192.168.0.32 --server worker-3=192.168.0.55
        Скрипт спросит ключ (ввод скрыт) и пароль sudo серверов (спрашивает сам ssh, пароль скрипту не передаётся).
 
-Что делает: ставит Tailscale на каждый сервер и подключает его к вашей сети; прописывает на сервере `<адрес ноутбука в Tailscale> coordinator-tls mock`;
+Что делает: ставит Tailscale на каждый сервер и подключает его к вашей сети; прописывает на сервере `<адрес ноутбука в Tailscale> coordinator-tls`;
 добавляет отпечатки SSH серверов в secrets/known_hosts; перезапускает координатор; заново регистрирует серверы по их адресам Tailscale и
 переустанавливает агентов. После этого всё работает из любой сети, где у ноутбука и у серверов есть интернет.
 """
@@ -66,7 +66,7 @@ def remote_join_command(name: str, authkey: str, laptop_ts_ip: str) -> str:
         "sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y tailscale; fi; "
         f"sudo tailscale up --authkey={q(authkey)} --hostname={q(name)} --accept-dns=false; "
         "sudo sed -i '/coordinator-tls/d' /etc/hosts; "
-        f"echo {q(laptop_ts_ip + ' coordinator-tls mock')} | sudo tee -a /etc/hosts >/dev/null; "
+        f"echo {q(laptop_ts_ip + ' coordinator-tls')} | sudo tee -a /etc/hosts >/dev/null; "
         "tailscale ip -4 | head -1"
     )
 

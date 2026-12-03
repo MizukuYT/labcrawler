@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% from "_macros.html" import act with context %}
+{% block title %}Пользователи · LabCrawler{% endblock %}
+{% block content %}
+<h1>Пользователи</h1>
+{% include "_system_tabs.html" %}
+<p class="lead">Управление учётными записями (только администратор): создание пользователей, смена уровня доступа, сброс пароля и удаление.</p>
+
+<div class="card">
+  <h2 class="card-title">Добавить пользователя</h2>
+  <form method="post" action="/ui/users/create" class="inline users-add" autocomplete="off"><input type="hidden" name="_csrf" value="{{ csrf }}">
+    <div><label for="un">Имя пользователя</label><input id="un" name="username" required minlength="2" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._-]{1,63}" placeholder="teacher"></div>
+    <div><label for="ur">Уровень доступа</label>
+      <select id="ur" name="role">
+        {% for key, title, desc in roles %}<option value="{{ key }}">{{ title }} ({{ key }}) — {{ desc }}</option>{% endfor %}
+      </select>
+    </div>
+    <div><label for="up">Пароль (от 8 символов)</label><input id="up" name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="минимум 8 символов"></div>
+    <div><button class="primary" type="submit">＋ Добавить пользователя</button></div>
+  </form>
+</div>
+
+<h2>Список пользователей <span class="muted">({{ users | length }})</span></h2>
+<div class="scroll"><table>
+  <thead><tr><th>Пользователь</th><th>Уровень доступа</th><th>Создан (UTC)</th><th>Изменить уровень</th><th>Сброс пароля</th><th></th></tr></thead>
+  <tbody>
+  {% for u in users %}
+    <tr>
+      <td><strong>{{ u.username }}</strong>{% if u.id == user.id %} <span class="badge">вы</span>{% endif %}</td>
+      <td><span class="badge" title="код: {{ u.role }}">{{ u.role_title }}</span> <span class="muted mono small">{{ u.role }}</span></td>
+      <td class="mono small">{{ u.created_at | dt_h }}</td>
+      <td>
+        {% if u.id == user.id %}
+        <span class="muted small">текущий администратор</span>
+        {% else %}
+        <form method="post" action="/ui/users/{{ u.id }}/role" class="inline"><input type="hidden" name="_csrf" value="{{ csrf }}">
+          <select name="role" aria-label="Уровень доступа {{ u.username }}">
+            {% for key, title, _ in roles %}<option value="{{ key }}" {% if u.role == key %}selected{% endif %}>{{ title }} ({{ key }})</option>{% endfor %}
+          </select>
+          <button type="submit">Сохранить</button>
+        </form>
+        {% endif %}
+      </td>
+      <td>
+        <form method="post" action="/ui/users/{{ u.id }}/reset-password" class="inline" autocomplete="off"><input type="hidden" name="_csrf" value="{{ csrf }}">
+          <input class="pw-in" name="password" type="password" minlength="8" maxlength="128" autocomplete="new-password" aria-label="Новый пароль для {{ u.username }}" placeholder="новый (пусто — авто)">
+          <button type="submit">Сбросить пароль</button>
+        </form>
+      </td>
+      <td>
+        {% if u.id != user.id %}
+        {{ act('/ui/users/' ~ u.id ~ '/delete', 'Удалить', cls='danger', title='Удалить пользователя',
+               confirm='Удалить пользователя «' ~ u.username ~ '» (' ~ u.role_title ~ ')? Сессия этого пользователя сразу перестанет работать; история заданий и аудита сохранится.', yes='Да, удалить') }}
+        {% endif %}
+      </td>
+    </tr>
+  {% else %}<tr><td colspan="6" class="muted">пользователей нет</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+{% endblock %}

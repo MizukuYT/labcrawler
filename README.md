@@ -15,25 +15,36 @@
   прямой эфир — отказ без обхода (раздел 7, критерий 16). Реальный материал проверен: `python scripts/live_download.py 200673499`.
   Подробнее — [docs/architecture.md](docs/architecture.md), [docs/limitations.md](docs/limitations.md).
 
-## Быстрый старт
+## Быстрый старт (Ubuntu Linux + Docker Compose)
 
-Требования: Python 3.10+, Docker с Docker Compose, Git.
+Требования: **Ubuntu 24.04+** (или другой современный Linux), Docker Engine с плагином `docker compose`, Git. Подробная пошаговая инструкция — в [docs/install.md](docs/install.md).
+
+1. **Запуск координатора одной командой** (секреты и SSH-ключ координатора сгенерируются автоматически, локальные агенты не запускаются):
 
 ```bash
-python -m venv .venv && .venv/Scripts/pip install -e ".[dev]"     # Linux/macOS: .venv/bin/pip
-python scripts/gen_secrets.py
-docker compose -f deploy/compose.demo.yml up -d --build          # https://localhost:8443
-python scripts/demo.py --no-up                                   # 14 шагов демонстрации, PASS/FAIL
-python scripts/demo_advanced.py                                  # 15 шагов: дополнительные задания (раздел 24)
+git clone https://github.com/MizukuYT/labcrawler.git
+cd labcrawler
+docker compose up -d --build
 ```
 
-Тесты:
+Веб-интерфейс координатора откроется по адресу `https://<IP_хоста>:8443` (пользователи по умолчанию: `administrator`, `sasha`, `egor`, `stefan` с паролем `LabCrawler2026` из `LC_DEMO_PASSWORD`; при включённом `ufw` откройте порт: `sudo ufw allow 8443/tcp`).
+
+2. **Подключение удалённых агентов (3 ВМ на Linux через SSH + Ansible):**
+   - Подготовьте 3 виртуальные машины с Ubuntu Server и открытым SSH (`openssh-server`).
+   - В веб-интерфейсе координатора откройте **Серверы → `+ Добавить агента`**, укажите имя агента (например, `worker-1`), IP, порт SSH (`22`), логин (обычно `root` или пользователь с `sudo`) и **пароль** либо **приватный SSH-ключ**.
+   - Нажмите установить — бэкенд координатора запустит `ansible-playbook` (`deploy/ansible/deploy_agent.yml`), автоматически установит Docker на целевой ВМ, соберёт и запустит удалённый агент в Docker-контейнере `lc-agent` и зарегистрирует его в координаторе.
+
+3. **Работа с реальным Kinescope:** в разделе **Задания** укажите ссылку или ID реального видео `kinescope.io` (например, `200673499`).
+
+Остановка стека: `docker compose down` (с удалением БД и томов: `docker compose down -v`).
+
+Тесты (для разработки):
 
 ```bash
-docker compose up -d postgres      # БД для тестов (порт 5433)
-pytest                             # модульные, интеграционные, отказоустойчивость
-pytest -m docker                   # Docker: компоновка, S3-репликация, установка агента на настоящий SSH-сервер
-pytest -m load -s                  # нагрузочные тесты
+docker compose -f deploy/compose.test.yml up -d postgres   # БД для тестов (порт 5433)
+pytest                                                     # модульные, интеграционные, отказоустойчивость
+pytest -m docker                                           # Docker: компоновка, S3-репликация, установка агента по SSH
+pytest -m load -s                                          # нагрузочные тесты
 ```
 
 ## Структура

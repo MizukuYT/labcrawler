@@ -46,6 +46,11 @@ if sudo -n true 2>/dev/null; then echo sudo=nopasswd; elif command -v sudo >/dev
 if command -v apt-get >/dev/null 2>&1; then echo pkg=apt; else echo pkg=other; fi
 if command -v curl >/dev/null 2>&1; then echo curl=ok; else echo curl=missing; fi
 if command -v tailscale >/dev/null 2>&1; then echo tailscale=yes; else echo tailscale=no; fi
+if command -v docker >/dev/null 2>&1; then
+  if docker info >/dev/null 2>&1; then echo docker=ok; else echo docker=perm; fi
+else
+  echo docker=no
+fi
 echo "os=$(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME")"
 echo "free_kb=$(df -Pk "$HOME" 2>/dev/null | awk 'NR==2{print $4}')"
 if [ -w /data/videos ]; then echo data_writable=yes; else echo data_writable=no; fi
@@ -112,7 +117,7 @@ def health_cmd(url: str, host_header: str | None = None) -> str:
 
 
 def hosts_cmd(ip: str, cname: str) -> str:
-    return f"sed -i '/[[:space:]]{cname}\\([[:space:]]\\|$\\)/d' /etc/hosts; echo '{ip} {cname} mock' >> /etc/hosts"
+    return f"sed -i '/[[:space:]]{cname}\\([[:space:]]\\|$\\)/d' /etc/hosts; echo '{ip} {cname}' >> /etc/hosts"
 
 
 async def _connect_password(host: str, port: int, user: str, password: str | None, known_text: str | None,
@@ -300,6 +305,19 @@ async def prepare_server(*, connector, host: str, port: int, user: str, password
                                   f"{info.get('pyver') or 'не найден'}, venv: {info.get('venv', 'нет')}). Установите: sudo apt install python3 python3-venv")
         await say("python", "Python и venv", "ok", f"Python {info.get('pyver')}, venv есть.")
 
+        # 4а. Docker для запуска контейнера агента на удалённом сервере через Ansible
+        if info.get("docker") in ("no", "perm"):
+            if sudo_ok and info.get("docker") == "no" and info.get("pkg") == "apt":
+                await say("docker", "Docker на сервере", "info", "Ставлю Docker для контейнера агента (apt)…")
+                await sudo("DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 update -qq && "
+                           "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y docker.io ca-certificates && "
+                           "(systemctl enable --now docker >/dev/null 2>&1 || service docker start >/dev/null 2>&1 || true)")
+            if sudo_ok and not is_root:
+                await sudo(f"usermod -aG docker {shlex.quote(info.get('user') or user)} 2>/dev/null || true", 30)
+            await say("docker", "Docker на сервере", "ok" if sudo_ok else "warn",
+                      "Docker подготовлен для развёртывания контейнера агента через Ansible." if sudo_ok
+                      else "Docker не настроен и нет прав sudo: для контейнера агента может потребоваться Docker.")
+
         # 5. каталог для видео
         out.storage_path = "/data/videos" if info.get("data_writable") == "yes" else f"{home.rstrip('/')}/videos"
         await say("storage", "Каталог для видео", "ok", out.storage_path)
@@ -342,7 +360,7 @@ async def prepare_server(*, connector, host: str, port: int, user: str, password
                 else:
                     out.warnings.append(f"Не удалось прописать имя {cname} в /etc/hosts (нужен sudo).")
                     await say("coordinator", "Связь с координатором", "warn", f"Координатор доступен по {cip}:{cport}, но имя {cname} прописать не удалось "
-                              f"(нужен sudo). Выполните на сервере: echo '{cip} {cname} mock' | sudo tee -a /etc/hosts")
+                              f"(нужен sudo). Выполните на сервере: echo '{cip} {cname}' | sudo tee -a /etc/hosts")
                 return True
             return False
 

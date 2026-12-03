@@ -1,0 +1,12 @@
+# PostgreSQL для локальных модульных/интеграционных тестов (порт 5433).
+#   docker compose -f deploy/compose.test.yml up -d postgres
+services:
+  postgres:
+    image: postgres:16
+    command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off",
+              "-c", "shared_buffers=256MB", "-c", "max_connections=200"]
+    environment:
+      POSTGRES_USER: lc
+      POSTGRES_PASSWORD: lc
+      POSTGRES_DB: lc_test
+    ports: ["5433:5432"]

@@ -59,7 +59,7 @@ progress { width: 100%; height: 14px; accent-color: var(--accent); }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
 button, .btn { font: inherit; padding: 6px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); cursor: pointer; }
 button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
-button.danger { color: var(--err); border-color: var(--err); }
+button.danger, .btn.danger { color: var(--err); border-color: var(--err); }
 button:disabled { opacity: .5; cursor: not-allowed; }
 input, select, textarea { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); max-width: 100%; }
 textarea { width: 100%; min-height: 260px; font-family: ui-monospace, Consolas, monospace; font-size: .85rem; }
@@ -89,7 +89,8 @@ pre.term { background: #0b0f14; color: #d6e2ee; padding: 10px; border-radius: 8p
 .indent-3 { padding-left: 42px; } .indent-4 { padding-left: 56px; }
 .alert-info { padding: 8px 12px; border-radius: 8px; background: var(--info-bg); color: var(--info); margin: 4px 0; }
 details.card { margin: 8px 0; } details.card > summary { cursor: pointer; font-weight: 600; }
-td form.inline { align-items: center; } td form.inline input { width: 110px; }
+td form.inline { align-items: center; } td form.inline input { width: 110px; } td form.inline input.pw-in { width: 185px; }
+.users-add { gap: 10px 14px; }
 
 /* упрощённый интерфейс: «Ещё», сворачиваемые блоки, короткие поля */
 .nav details.more { position: relative; }
@@ -116,6 +117,7 @@ input.wide-in { width: 100%; }
 .acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 a.btn { display: inline-block; text-decoration: none; }
 a.btn:hover { text-decoration: none; background: var(--line); }
+button.danger:hover, a.btn.danger:hover { background: var(--err-bg); }
 dialog.player { width: min(960px, 96vw); padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius);
   background: var(--surface); color: var(--text); }
 dialog.player::backdrop { background: rgba(0, 0, 0, .65); }
