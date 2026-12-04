@@ -10,13 +10,19 @@
 
 ### 1.1. Автоматическая установка с GitHub одной ссылкой
 
-На свежем сервере Ubuntu (24.04+ или 22.04+) достаточно выполнить одну команду:
+На свежем сервере **Ubuntu (24.04+ / 22.04+)** достаточно выполнить одну команду:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/MizukuYT/labcrawler/main/install.sh | bash
 ```
 
-Скрипт [install.sh](../install.sh) полностью автоматически:
+На **Windows 10/11 (PowerShell)** — тоже одна команда ([install.ps1](../install.ps1)):
+
+```powershell
+irm https://raw.githubusercontent.com/MizukuYT/labcrawler/main/install.ps1 | iex
+```
+
+Скрипт [install.sh](../install.sh) (для Linux) или [install.ps1](../install.ps1) (для Windows) полностью автоматически:
 1. Установит `git`, `curl`, Docker Engine и плагин `docker compose` (если ещё не установлены);
 2. Склонирует репозиторий `https://github.com/MizukuYT/labcrawler.git` в `~/labcrawler` (или обновит при повторном запуске);
 3. При включённом `ufw` откроет порт `8443/tcp`;

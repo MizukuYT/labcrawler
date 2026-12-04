@@ -236,6 +236,7 @@ def test_ansible_available_depends_on_binary(monkeypatch):
 
 def test_github_install_script_is_valid():
     raw = (ROOT / "install.sh").read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf"), "install.sh не должен содержать UTF-8 BOM"
     assert b"\r\n" not in raw, "install.sh должен иметь переводы строк LF"
     text = raw.decode("utf-8")
     assert text.startswith("#!/usr/bin/env bash\n")
@@ -244,3 +245,10 @@ def test_github_install_script_is_valid():
     assert "newgrp" not in text
     assert "coordinator-1" in text
     assert "mock" not in text.lower() or "mock не" in text.lower()
+
+    ps_raw = (ROOT / "install.ps1").read_bytes()
+    assert not ps_raw.startswith(b"\xef\xbb\xbf"), "install.ps1 не должен содержать UTF-8 BOM (иначе падает irm | iex в PS 5.1)"
+    ps_text = ps_raw.decode("utf-8")
+    assert "MizukuYT/labcrawler.git" in ps_text
+    assert "docker compose up -d --build" in ps_text
+    assert "coordinator-1" in ps_text
