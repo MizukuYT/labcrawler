@@ -19,6 +19,8 @@ from lc_coordinator.ssh.policy import CommandPolicy, sanitize_input, strip_ansi
 
 log = get_logger(component="ssh-gateway")
 
+_SKIP_FALLBACK = frozenset({"", "127.0.0.1", "::1", "localhost", "unknown"})
+
 
 class GatewayError(Exception):
     pass
@@ -32,6 +34,22 @@ class SshTarget:
     key_ref: str | None
     password_ref: str | None = None
     name: str = ""
+    fallback_hosts: tuple[str, ...] = ()
+
+
+def target_for_worker(w, *, host: str | None = None) -> SshTarget:
+    """Сформировать SshTarget для воркера с запасным адресом (например, Tailscale last_addr)."""
+    last = (getattr(w, "last_addr", None) or "").strip()
+    fallbacks = () if host or last == w.host or last in _SKIP_FALLBACK else (last,)
+    return SshTarget(
+        host=host or w.host,
+        port=w.ssh_port,
+        user=w.ssh_user or "",
+        key_ref=w.ssh_key_ref if w.auth_method == "key" else None,
+        password_ref=w.ssh_key_ref if w.auth_method == "password_ref" else None,
+        name=w.name,
+        fallback_hosts=fallbacks,
+    )
 
 
 class AsyncsshConnector:
@@ -80,29 +98,92 @@ class AsyncsshConnector:
             return self.known_hosts                     # как раньше: путь к файлу
         return asyncssh.import_known_hosts(self.known_text())
 
-    async def connect(self, t: SshTarget) -> asyncssh.SSHClientConnection:
+    @staticmethod
+    def _host_spec(host: str, port: int) -> str:
+        return f"[{host}]:{port}" if port != 22 else host
+
+    def _known_arg_for(self, primary_host: str, connect_host: str, port: int):
+        """Для запасного адреса принимает только ключ хоста, уже подтверждённый для основного."""
+        if self.insecure:
+            return None
+        if connect_host == primary_host:
+            return self._known_arg()
+        text = self.known_text()
+        if not text.strip():
+            return self._known_arg()
+        kh = asyncssh.import_known_hosts(text)
+        if kh.match(connect_host, connect_host, port)[0]:
+            return kh
+        trusted = kh.match(primary_host, primary_host, port)[0]
+        if not trusted:
+            return kh
+        seen: set[str] = set()
+        lines: list[str] = []
+        spec = self._host_spec(connect_host, port)
+        for key in trusted:
+            pub = key.export_public_key().decode("ascii").strip()
+            if pub not in seen:
+                seen.add(pub)
+                lines.append(f"{spec} {pub}")
+        return asyncssh.import_known_hosts("\n".join(lines) + "\n")
+
+    async def connect_with_host(self, t: SshTarget) -> tuple[asyncssh.SSHClientConnection, str]:
         if not self.known_hosts and not self.known_hosts_extra and not self.insecure:
             raise GatewayError("не настроен known_hosts: проверка ключа сервера обязательна")
-        kwargs: dict[str, Any] = {"host": t.host, "port": t.port, "username": t.user,
-                                  "known_hosts": self._known_arg(),
-                                  "login_timeout": self.timeout, "connect_timeout": self.timeout,
-                                  "keepalive_interval": 30, "keepalive_count_max": 3}   # оборванное соединение замечается за ~1,5 мин
+        base_kwargs: dict[str, Any] = {
+            "port": t.port,
+            "username": t.user,
+            "keepalive_interval": 30,
+            "keepalive_count_max": 3,   # оборванное соединение замечается за ~1,5 мин
+        }
         try:
             if t.key_ref:
                 key = asyncssh.import_private_key(self.secrets.get(t.key_ref).reveal())
-                kwargs["client_keys"] = [key]
-                kwargs["agent_path"] = None
+                base_kwargs["client_keys"] = [key]
+                base_kwargs["agent_path"] = None
             elif t.password_ref:
-                kwargs["password"] = self.secrets.get(t.password_ref).reveal()
-                kwargs["client_keys"] = None
+                base_kwargs["password"] = self.secrets.get(t.password_ref).reveal()
+                base_kwargs["client_keys"] = None
             else:
                 raise GatewayError("для сервера не задан способ аутентификации")
-            return await asyncio.wait_for(asyncssh.connect(**kwargs), timeout=self.timeout + 2)
         except SecretError as e:
             raise GatewayError(f"секрет недоступен: {e}") from None
-        except (OSError, asyncssh.Error, asyncio.TimeoutError, ValueError) as e:
-            # текст исключения может содержать детали подключения — наружу отдаём только тип
+        except (OSError, asyncssh.Error, ValueError) as e:
             raise GatewayError(f"не удалось подключиться: {type(e).__name__}") from None
+
+        candidates = [t.host] + [fh for fh in t.fallback_hosts if fh and fh != t.host]
+        # Сохраняем порядок без дубликатов
+        candidates = list(dict.fromkeys(candidates))
+        for idx, chost in enumerate(candidates):
+            has_more = idx + 1 < len(candidates)
+            step_timeout = min(self.timeout, 4.0) if has_more else self.timeout
+            kwargs = {
+                **base_kwargs,
+                "host": chost,
+                "known_hosts": self._known_arg_for(t.host, chost, t.port),
+                "login_timeout": step_timeout,
+                "connect_timeout": step_timeout,
+            }
+            try:
+                conn = await asyncio.wait_for(asyncssh.connect(**kwargs), timeout=step_timeout + 2)
+                if chost != t.host:
+                    if not self.insecure and self.known_hosts_extra:
+                        srv_key = getattr(conn, "get_server_host_key", lambda: None)()
+                        if srv_key is not None and hasattr(srv_key, "export_public_key"):
+                            pub = srv_key.export_public_key().decode("ascii").strip()
+                            self.add_known_host(f"{self._host_spec(chost, t.port)} {pub}")
+                    log.info("ssh fallback connected", target=t.name or t.host, primary=t.host, fallback=chost)
+                return conn, chost
+            except (OSError, asyncssh.Error, asyncio.TimeoutError, ValueError) as e:
+                if has_more and isinstance(e, (OSError, asyncio.TimeoutError, asyncssh.ConnectionLost)):
+                    continue
+                # текст исключения может содержать детали подключения — наружу отдаём только тип
+                raise GatewayError(f"не удалось подключиться: {type(e).__name__}") from None
+        raise GatewayError("не удалось подключиться")
+
+    async def connect(self, t: SshTarget) -> asyncssh.SSHClientConnection:
+        conn, _ = await self.connect_with_host(t)
+        return conn
 
 
 class TerminalSession:

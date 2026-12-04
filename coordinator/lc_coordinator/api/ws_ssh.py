@@ -15,7 +15,7 @@ from lc_coordinator import models as m
 from lc_coordinator.db import session_scope
 from lc_coordinator.security import SESSION_COOKIE, Role, user_role
 from lc_coordinator.services.audit import audit
-from lc_coordinator.ssh.gateway import GatewayError, SshTarget, open_terminal
+from lc_coordinator.ssh.gateway import GatewayError, open_terminal, target_for_worker
 from lc_coordinator.ssh.policy import CommandPolicy
 
 router = APIRouter()
@@ -34,8 +34,7 @@ def _load(uid: int, worker_id: uuid.UUID):
         w = s.get(m.Worker, worker_id)
         target = None
         if w:
-            target = SshTarget(host=w.host, port=w.ssh_port, user=w.ssh_user or "", key_ref=w.ssh_key_ref if w.auth_method == "key" else None,
-                               password_ref=w.ssh_key_ref if w.auth_method == "password_ref" else None, name=w.name)
+            target = target_for_worker(w)
         return u.id, u.username, role, target
 
 

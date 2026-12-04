@@ -389,11 +389,9 @@ SSH_OUTPUT_MAX = 20000
 
 
 def _ssh_target(w: m.Worker):
-    from lc_coordinator.ssh.gateway import SshTarget
+    from lc_coordinator.ssh.gateway import target_for_worker
 
-    return SshTarget(host=w.host, port=w.ssh_port, user=w.ssh_user or "", name=w.name,
-                     key_ref=w.ssh_key_ref if w.auth_method == "key" else None,
-                     password_ref=w.ssh_key_ref if w.auth_method == "password_ref" else None)
+    return target_for_worker(w)
 
 
 def _ssh_page(request: Request, user: CurrentUser, s: Session, w: m.Worker | None, st: dict | None = None, *,

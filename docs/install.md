@@ -8,7 +8,23 @@
 
 ## 1. Развёртывание координатора на Ubuntu (одной командой)
 
-### 1.1. Установка Docker Engine и Compose (если ещё не установлены)
+### 1.1. Автоматическая установка с GitHub одной ссылкой
+
+На свежем сервере Ubuntu (24.04+ или 22.04+) достаточно выполнить одну команду:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MizukuYT/labcrawler/main/install.sh | bash
+```
+
+Скрипт [install.sh](../install.sh) полностью автоматически:
+1. Установит `git`, `curl`, Docker Engine и плагин `docker compose` (если ещё не установлены);
+2. Склонирует репозиторий `https://github.com/MizukuYT/labcrawler.git` в `~/labcrawler` (или обновит при повторном запуске);
+3. При включённом `ufw` откроет порт `8443/tcp`;
+4. Поднимет весь стек координатора одной командой `docker compose up -d --build` и дождётся готовности `https://<IP_хоста>:8443`.
+
+### 1.2. Ручная установка Docker и запуск через `docker compose`
+
+Если нужно поставить Docker и поднять координатор вручную:
 
 ```bash
 sudo apt update && sudo apt install -y ca-certificates curl git ufw
@@ -19,10 +35,9 @@ echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.
   sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
 sudo apt update && sudo apt install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
 sudo usermod -aG docker "$USER"
-newgrp docker
 ```
 
-### 1.2. Запуск стека координатора одной командой
+Перезайдите в сессию (или выполните `newgrp docker`) и поднимите координатор одной командой:
 
 ```bash
 git clone https://github.com/MizukuYT/labcrawler.git

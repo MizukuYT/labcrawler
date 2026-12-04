@@ -19,11 +19,17 @@
 
 Требования: **Ubuntu 24.04+** (или другой современный Linux), Docker Engine с плагином `docker compose`, Git. Подробная пошаговая инструкция — в [docs/install.md](docs/install.md).
 
-1. **Запуск координатора одной командой** (секреты и SSH-ключ координатора сгенерируются автоматически, локальные агенты не запускаются):
+1. **Автоматическая установка и запуск одной ссылкой с GitHub (Ubuntu 24.04+):**
+   Скрипт сам установит Docker и плагин `docker compose` (если их нет), склонирует репозиторий, откроет порт `8443` в `ufw` (если включён), сгенерирует секреты и поднимет координатор (локальные агенты и `mock` не запускаются):
 
 ```bash
-git clone https://github.com/MizukuYT/labcrawler.git
-cd labcrawler
+curl -fsSL https://raw.githubusercontent.com/MizukuYT/labcrawler/main/install.sh | bash
+```
+
+   *(Либо вручную, если Docker уже установлен:)*
+
+```bash
+git clone https://github.com/MizukuYT/labcrawler.git && cd labcrawler
 docker compose up -d --build
 ```
 

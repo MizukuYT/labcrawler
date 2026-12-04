@@ -20,7 +20,7 @@ import os
 import re
 import shlex
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from urllib.parse import urlparse
 
 from lc_common.logging import get_logger
@@ -127,8 +127,17 @@ async def install_or_update_agent(connector, target: SshTarget, *, bundle: bytes
     from lc_coordinator.ssh.gateway import AsyncsshConnector
 
     if os.environ.get("LC_AGENT_DEPLOY_MODE", "ansible") != "ssh_venv" and isinstance(connector, AsyncsshConnector) and ansible_available():
+        effective = target
+        if target.fallback_hosts:
+            try:
+                conn, used_host = await connector.connect_with_host(target)
+                conn.close()
+                if used_host != target.host:
+                    effective = replace(target, host=used_host, fallback_hosts=())
+            except GatewayError as e:
+                return DeployResult(ok=False, build_id=build_id, error=str(e))
         return await deploy_via_ansible(
-            connector, target, bundle=bundle, build_id=build_id, coordinator_url=coordinator_url,
+            connector, effective, bundle=bundle, build_id=build_id, coordinator_url=coordinator_url,
             agent_name=agent_name, storage_path=storage_path, enroll_token=enroll_token,
             ca_pem=ca_pem, requirements=requirements)
 

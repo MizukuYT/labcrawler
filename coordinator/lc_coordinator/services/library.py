@@ -219,11 +219,9 @@ def audio_sibling(path: PurePosixPath) -> PurePosixPath:
 
 
 def _target(w: m.Worker):
-    from lc_coordinator.ssh.gateway import SshTarget
+    from lc_coordinator.ssh.gateway import target_for_worker
 
-    return SshTarget(host=w.host, port=w.ssh_port, user=w.ssh_user or "",
-                     key_ref=w.ssh_key_ref if w.auth_method == "key" else None,
-                     password_ref=w.ssh_key_ref if w.auth_method == "password_ref" else None, name=w.name)
+    return target_for_worker(w)
 
 
 async def _connect(connector, w: m.Worker):

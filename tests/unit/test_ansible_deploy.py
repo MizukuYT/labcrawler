@@ -232,3 +232,15 @@ def test_ansible_available_depends_on_binary(monkeypatch):
     assert ansible_available() is True
     monkeypatch.setattr("lc_coordinator.ssh.ansible_deploy.shutil.which", lambda name: None)
     assert ansible_available() is False
+
+
+def test_github_install_script_is_valid():
+    raw = (ROOT / "install.sh").read_bytes()
+    assert b"\r\n" not in raw, "install.sh должен иметь переводы строк LF"
+    text = raw.decode("utf-8")
+    assert text.startswith("#!/usr/bin/env bash\n")
+    assert "MizukuYT/labcrawler.git" in text
+    assert "compose up -d --build" in text
+    assert "newgrp" not in text
+    assert "coordinator-1" in text
+    assert "mock" not in text.lower() or "mock не" in text.lower()
