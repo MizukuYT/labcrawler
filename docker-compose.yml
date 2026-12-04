@@ -3,9 +3,9 @@
 # Локальные агенты и mock здесь не запускаются: удалённые агенты разворачиваются по SSH через Ansible прямо из веб-интерфейса.
 name: labcrawler
 
+# Общий шаблон сборки без общего тега image, чтобы параллельная сборка Bake не конфликтовала при экспорте.
 x-app: &app
   build: { context: ., dockerfile: deploy/Dockerfile, target: app }
-  image: labcrawler/app:1.0.0
   restart: unless-stopped
 
 x-coordinator: &coordinator
@@ -126,6 +126,7 @@ services:
 
   coordinator-1:
     <<: *coordinator
+    image: labcrawler/app:1.0.0
     hostname: coordinator-1
     environment: { <<: *coordinator-env, LC_NODE_ID: coordinator-1 }
 
