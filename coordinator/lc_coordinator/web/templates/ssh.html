@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}SSH{% if w %} · {{ w.name }}{% endif %} · LabCrawler{% endblock %}
+{% block head %}<script src="/static/ssh.js?v={{ static_v }}" defer></script>{% endblock %}
 
 {# Приглашение bash: user@host:~$ (цвета как в Ubuntu) #}
 {% macro prompt(d) -%}<span class="p-uh">{{ ident }}</span><span class="p-c">:</span><span class="p-dir">{{ d | tilde(home) }}</span><span class="p-c">$</span>{%- endmacro %}
@@ -9,7 +10,7 @@
 {% include "_server_tabs.html" %}
 <p class="lead">Командная строка рабочего сервера прямо в браузере. Соединение открывает координатор и только по кнопке «Подключиться» — ключ браузеру не передаётся,
 открытие страницы ни к одному серверу не подключается. Каждая команда проверяется политикой (опасные блокируются) и записывается в аудит.</p>
-{% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+<p id="ssh-err" class="alert" role="alert"{% if not error %} hidden{% endif %}>{{ error or '' }}</p>
 {% if notice and not connected %}<p class="alert-info" role="status">{{ notice }}</p>{% endif %}
 
 <form method="post" action="/ui/ssh/connect" class="inline card ssh-pick"><input type="hidden" name="_csrf" value="{{ csrf }}">
@@ -42,8 +43,7 @@
     <span class="t-hint">Enter — выполнить · clear — очистить · exit — выйти · сеанс закроется через {{ idle_min }} мин простоя</span>
   </div>
 </form>
-<p class="muted small">Каждая команда — не дольше {{ run_timeout }} с, каталог запоминается между командами. Интерактивные программы (top, vim, nano) не поддерживаются.
-  Не обновляйте страницу клавишей F5: браузер отправит последнюю команду ещё раз.</p>
+<p class="muted small">Каждая команда — не дольше {{ run_timeout }} с, каталог запоминается между командами. Интерактивные программы (top, vim, nano) не поддерживаются. Команды отправляются без перезагрузки страницы.</p>
 {% elif w %}
 <section class="card ssh-idle">
   <p><span class="dot"></span> <strong>Не подключено</strong> — сервер {{ w.name }} ({{ w.host }}).</p>

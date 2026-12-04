@@ -41,6 +41,8 @@ router = APIRouter(include_in_schema=False)
 
 CSP = ("default-src 'self'; script-src 'none'; style-src 'self'; img-src 'self' data:; connect-src 'self'; media-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+CSP_SSH = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; media-src 'self'; "
+           "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
 
 # ----------------------------------------------------------------- фильтры форматирования
@@ -184,9 +186,10 @@ templates.env.globals["confirm_url"] = confirm_url
 
 
 def _static_version() -> int:
-    """Версия стилей для адреса app.css?v=…: меняется при каждой сборке/правке файла, поэтому браузер не держит старую копию."""
+    """Версия статики для ?v=…: меняется при правке CSS/JS, поэтому браузер не держит старую копию."""
     try:
-        return int((BASE / "static" / "app.css").stat().st_mtime)
+        mtimes = [int((BASE / "static" / n).stat().st_mtime) for n in ("app.css", "ssh.js") if (BASE / "static" / n).exists()]
+        return max(mtimes) if mtimes else 0
     except OSError:
         return 0
 
@@ -394,6 +397,35 @@ def _ssh_target(w: m.Worker):
     return target_for_worker(w)
 
 
+def _ssh_wants_json(request: Request) -> bool:
+    return request.headers.get("x-requested-with", "").lower() == "fetch"
+
+
+def _ssh_json(request: Request, st: dict | None, *, error: str | None = None, status: int = 200) -> JSONResponse:
+    if st is None:
+        return JSONResponse({"ok": False, "connected": False, "error": error or "Сеанс не найден"},
+                            status_code=status if status >= 400 else 200, headers={"Cache-Control": "no-store"})
+    settings = request.app.state.settings
+    home = st.get("home") or ""
+    cwd = st["cwd"]
+    cwd_tilde = sshc.tilde(cwd, home)
+    hist = [{"cwd_tilde": sshc.tilde(h["cwd"], home), "cmd": h["cmd"],
+             "out": h.get("out") or "", "bad": bool(h.get("bad"))} for h in st["h"]]
+    used = sorted({h["cmd"] for h in st["h"] if h.get("cmd")})[-30:]
+    return JSONResponse({
+        "ok": error is None,
+        "connected": True,
+        "state": sshc.pack(settings.session_secret, st),
+        "ident": st["id"],
+        "cwd": cwd,
+        "cwd_tilde": cwd_tilde,
+        "ttl": f"{st['id']}: {cwd_tilde}",
+        "hist": hist,
+        "used": used,
+        "error": error,
+    }, status_code=status, headers={"Cache-Control": "no-store"})
+
+
 def _ssh_page(request: Request, user: CurrentUser, s: Session, w: m.Worker | None, st: dict | None = None, *,
               error: str | None = None, notice: str | None = None, status: int = 200) -> HTMLResponse:
     """Страница консоли: список серверов для выпадающего списка и (если есть сеанс) подписанное состояние для формы."""
@@ -407,6 +439,7 @@ def _ssh_page(request: Request, user: CurrentUser, s: Session, w: m.Worker | Non
                    system=st["sys"], used=sorted({h["cmd"] for h in st["h"] if h.get("cmd")})[-30:])
     resp = render(request, "ssh.html", user, **ctx)
     resp.status_code = status
+    resp.headers["Content-Security-Policy"] = CSP_SSH
     resp.headers["Cache-Control"] = "no-store"
     return resp
 
@@ -539,6 +572,8 @@ async def ssh_run(worker_id: uuid.UUID, req: SshRunReq, request: Request, user: 
         if why in ("max_session", "idle_timeout"):
             _ssh_close_audit(s, user, w, raw, why, ip, request)
         msg = sshc.REASONS.get(why or "bad", "") if req.state else "Сначала нажмите «Подключиться»."
+        if _ssh_wants_json(request):
+            return _ssh_json(request, None, error=msg)
         return _ssh_page(request, user, s, w, error=msg)
     line = (req.quick or req.command).strip()
     sid, cwd = st["sid"], st["cwd"]
@@ -606,6 +641,8 @@ async def ssh_run(worker_id: uuid.UUID, req: SshRunReq, request: Request, user: 
     if entry is not None:
         st["h"] = sshc.trim_history(st["h"] + [entry])
     st["t"] = time.time()
+    if _ssh_wants_json(request):
+        return _ssh_json(request, st, error=err)
     return _ssh_page(request, user, s, w, st, error=err)
 
 
@@ -620,8 +657,13 @@ def ssh_clear(worker_id: uuid.UUID, req: SshStateReq, request: Request, user: Cu
     w = _ssh_worker(s, worker_id)
     st, why, _ = _ssh_state(request, user, w, req.state)
     if st is None:
-        return _ssh_page(request, user, s, w, error=sshc.REASONS.get(why or "bad", ""))
+        msg = sshc.REASONS.get(why or "bad", "")
+        if _ssh_wants_json(request):
+            return _ssh_json(request, None, error=msg)
+        return _ssh_page(request, user, s, w, error=msg)
     st["h"], st["t"] = [], time.time()
+    if _ssh_wants_json(request):
+        return _ssh_json(request, st)
     return _ssh_page(request, user, s, w, st)
 
 

@@ -8,6 +8,7 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/app.css?v={{ static_v }}">
   {% if refresh %}<meta http-equiv="refresh" content="{{ refresh }};url={{ refresh_url }}">{% endif %}
+  {% block head %}{% endblock %}
 </head>
 <body class="{{ 'live' if refresh else 'calm' }}">
 {% if user %}

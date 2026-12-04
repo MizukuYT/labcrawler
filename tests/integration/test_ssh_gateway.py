@@ -365,7 +365,7 @@ def test_rotate_token_revokes_old_and_issues_enrollment(gw):
 def test_ssh_page_admin_only(gw):
     ca, _ = login(gw.app, "administrator")
     r = ca.get(f"/ssh/{gw.wid}")
-    assert r.status_code == 200 and "<script" not in r.text and "Не подключено" in r.text and "Подключиться по SSH" in r.text
+    assert r.status_code == 200 and 'src="/static/ssh.js' in r.text and "<script>" not in r.text.lower() and "Не подключено" in r.text and "Подключиться по SSH" in r.text
     assert 'name="command"' not in r.text                           # поле команды появляется только после нажатия «Подключиться»
     co, _ = login(gw.app, "operator")
     assert co.get(f"/ssh/{gw.wid}").status_code == 403

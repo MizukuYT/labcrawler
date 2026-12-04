@@ -85,12 +85,24 @@ def test_every_page_is_script_free(lc_app, engine):
     jid, wid = seed_dashboard(engine)
     ca, _ = login_form(lc_app, "administrator")
     for path in ("/", "/workers", f"/workers/{wid}", "/workers/new", "/jobs", f"/jobs/{jid}", "/items", "/library", "/logs", "/audit",
-                 "/system", "/users", "/traces", "/ssh", f"/ssh/{wid}", "/login"):
+                 "/system", "/users", "/traces", "/login"):
         r = ca.get(path)
         assert r.status_code == 200, path
         low = r.text.lower()
         assert "<script" not in low and "javascript:" not in low and " onclick=" not in low and " onchange=" not in low, path
         assert "script-src 'none'" in r.headers["content-security-policy"], path
+    for path in ("/ssh", f"/ssh/{wid}"):
+        r = ca.get(path)
+        assert r.status_code == 200, path
+        low = r.text.lower()
+        assert not re.search(r"<script(?![^>]*\bsrc=['\"]/static/ssh\.js)", low), path
+        assert "javascript:" not in low and " onclick=" not in low and " onchange=" not in low, path
+        csp = r.headers["content-security-policy"]
+        assert "script-src 'self'" in csp and "unsafe-inline" not in csp and "unsafe-eval" not in csp
+    assert ca.get("/static/ssh.js").status_code == 200
+    css = ca.get("/static/app.css").text
+    assert ':root[data-theme="sakura"] .top { z-index: 5; }' in css
+    assert ':root[data-theme="sakura"] main { position: relative; z-index: 1; }' in css
 
 
 class FakeSsh:
@@ -155,7 +167,7 @@ def test_ssh_console_connects_only_on_button_runs_commands_in_a_session_and_is_a
 
     opened = form(ca, "/ui/ssh/connect", {"worker": str(wid)})
     assert opened.status_code == 200 and "Подключено к w1" in opened.text and "downloader@worker-1:~$" in _screen(opened.text)   # домашний каталог — «~», как в bash
-    assert "Linux 6.1.0" in opened.text and "<script" not in opened.text and fake.connects == 1 and fake.cmds == [sshc.PROBE]   # соединение остаётся открытым
+    assert "Linux 6.1.0" in opened.text and 'src="/static/ssh.js' in opened.text and "<script>" not in opened.text.lower() and fake.connects == 1 and fake.cmds == [sshc.PROBE]   # соединение остаётся открытым
 
     ok = form(ca, f"/ui/ssh/{wid}/run", {"command": "df -h /data", "state": _state_of(opened.text)})
     assert ok.status_code == 200 and "Filesystem 10G" in ok.text and "код выхода" not in ok.text   # как в настоящей консоли: служебных строк нет
@@ -358,3 +370,28 @@ def test_ssh_console_shows_shell_errors_like_a_normal_terminal(lc_app, engine):
     pooled.run = not_found
     screen = _screen(form(ca, f"/ui/ssh/{wid}/run", {"command": "foo", "state": st}).text)
     assert "bash: foo: command not found" in screen and "line 2" not in screen
+
+
+def test_ssh_console_runs_commands_via_fetch_without_page_reload(lc_app, engine):
+    jid, wid = seed_dashboard(engine)
+    ca, _ = login_form(lc_app, "administrator")
+    fake = FakeSsh()
+    lc_app.state.ssh_connector = fake.connector
+    st = _state_of(form(ca, "/ui/ssh/connect", {"worker": str(wid)}).text)
+    hdr = {"X-CSRF-Token": csrf_of(ca), "X-Requested-With": "fetch"}
+
+    r1 = ca.post(f"/ui/ssh/{wid}/run", json={"command": "df -h", "state": st}, headers=hdr)
+    assert r1.status_code == 200 and r1.headers["content-type"].startswith("application/json")
+    d1 = r1.json()
+    assert d1["ok"] and d1["connected"] and d1["cwd_tilde"] == "/data"
+    assert d1["hist"][-1]["cmd"] == "df -h" and "Filesystem 10G" in d1["hist"][-1]["out"]
+
+    r2 = ca.post(f"/ui/ssh/{wid}/run", json={"command": "", "quick": "uptime", "state": d1["state"]}, headers=hdr)
+    assert r2.status_code == 200 and len(r2.json()["hist"]) == 2 and fake.connects == 1
+
+    clr = ca.post(f"/ui/ssh/{wid}/clear", json={"state": r2.json()["state"]}, headers=hdr)
+    assert clr.status_code == 200 and clr.json()["hist"] == [] and clr.json()["connected"]
+
+    ex = ca.post(f"/ui/ssh/{wid}/run", json={"command": "exit", "state": clr.json()["state"]}, headers=hdr)
+    assert ex.status_code == 200 and ex.json()["redirect"].startswith(f"/ssh/{wid}")
+    assert fake.cmds[-1] == "closed"
